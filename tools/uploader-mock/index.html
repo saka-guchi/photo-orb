@@ -1,0 +1,1816 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PhotoOrb Uploader</title>
+  <style>
+    :root {
+      --bg: #0b0d11;
+      --surface: #141821;
+      --surface-2: #1b212e;
+      --border: #2a3346;
+      --text: #eef2f7;
+      --muted: #93a0b8;
+      --accent: #4ea1ff;
+      --accent-2: #76e4c4;
+      --danger: #ff6b6b;
+      --warn: #f5b942;
+      --ok: #4cd98c;
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top center, #161c29 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: rgba(15, 19, 27, 0.94);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(8px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      min-width: 0;
+    }
+
+    .brand-orb {
+      width: 24px;
+      height: 24px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, var(--accent-2), var(--accent) 60%, #17233a 100%);
+      box-shadow: 0 0 12px rgba(78, 161, 255, 0.45);
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .seg {
+      display: inline-flex;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px;
+    }
+
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .seg button.active {
+      background: var(--accent);
+      color: #07101d;
+    }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 16px;
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .auth-span { grid-column: 1 / -1; }
+
+    @media (max-width: 860px) {
+      .container { grid-template-columns: 1fr; padding: 12px; gap: 12px; }
+      .col { gap: 12px; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card.dragover {
+      border-color: var(--accent);
+      background: #172033;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .badge.ok { color: var(--ok); border-color: rgba(76, 217, 140, 0.4); background: rgba(76, 217, 140, 0.1); }
+    .badge.warn { color: var(--warn); border-color: rgba(245, 185, 66, 0.4); background: rgba(245, 185, 66, 0.1); }
+    .badge.danger { color: var(--danger); border-color: rgba(255, 107, 107, 0.4); background: rgba(255, 107, 107, 0.1); }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, opacity 0.15s;
+    }
+
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #081221; }
+    .btn.danger { background: rgba(255, 107, 107, 0.14); border-color: rgba(255, 107, 107, 0.5); color: #ffd4d4; }
+    .btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+    .btn.block { width: 100%; padding: 12px 16px; font-size: 15px; }
+
+    input[type="text"] {
+      width: 100%;
+      background: #0d1017;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 9px 10px;
+      font-size: 14px;
+      font-family: var(--sans);
+    }
+
+    input:focus { outline: none; border-color: var(--accent); }
+
+    .auth-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .auth-code-input {
+      width: 104px !important;
+      text-align: center;
+      font-size: 20px !important;
+      font-family: var(--mono) !important;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+    }
+
+    .auth-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .orb-stage-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .orb-frame {
+      position: relative;
+      width: min(100%, 440px);
+      aspect-ratio: 1 / 1;
+      background: #000;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    @media (max-width: 640px) {
+      .orb-frame { width: min(100%, 360px); }
+    }
+
+    .orb-frame.circular-clip {
+      border-radius: 50%;
+      box-shadow: 0 0 0 3px #2d374c, 0 14px 35px rgba(0, 0, 0, 0.65);
+    }
+
+    canvas#orbCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    canvas#orbCanvas.empty { cursor: pointer; }
+    canvas#orbCanvas:active { cursor: grabbing; }
+
+    .orb-guide {
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1.5px dashed rgba(118, 228, 196, 0.65);
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+      display: none;
+    }
+
+    .orb-guide.visible { display: block; }
+
+    .controls-grid {
+      display: grid;
+      gap: 10px;
+    }
+
+    .slider-row {
+      display: grid;
+      grid-template-columns: 112px 1fr 86px;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    .slider-row output {
+      text-align: right;
+      font-family: var(--mono);
+      color: var(--accent-2);
+      font-size: 12px;
+    }
+
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+    .row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    details {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #10141d;
+      padding: 8px 10px;
+    }
+
+    details > summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    details > summary::-webkit-details-marker { display: none; }
+    details[open] > summary { margin-bottom: 10px; color: var(--text); }
+
+    .details-body {
+      display: grid;
+      gap: 10px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (max-width: 500px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+
+    .form-grid .full { grid-column: 1 / -1; }
+
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .gallery-list {
+      display: grid;
+      gap: 10px;
+      max-height: 360px;
+      overflow: auto;
+    }
+
+    .gallery-item {
+      display: grid;
+      grid-template-columns: 56px 1fr auto;
+      gap: 10px;
+      align-items: center;
+      padding: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .gallery-item img {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: #000;
+      border: 1px solid var(--border);
+    }
+
+    .gallery-meta { font-size: 12px; min-width: 0; }
+    .gallery-meta .g-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .gallery-meta .g-sub { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .meter {
+      height: 8px;
+      background: #0c0f15;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .meter > div {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent-2), var(--accent));
+      width: 0%;
+      transition: width 0.25s;
+    }
+
+    .hint { font-size: 12px; color: var(--muted); }
+    .warn-text { font-size: 12px; color: var(--warn); }
+    .status-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .status-banner.ok {
+      color: #b7f5d2;
+      background: rgba(76, 217, 140, 0.14);
+      border-color: rgba(76, 217, 140, 0.45);
+    }
+    .status-banner.err {
+      color: #ffd4d4;
+      background: rgba(255, 107, 107, 0.14);
+      border-color: rgba(255, 107, 107, 0.5);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-orb"></div>
+      <div>
+        <div>PhotoOrb</div>
+        <div style="font-size:11px;color:var(--muted);font-weight:500;" data-i18n="subtitle">466&times;466 円形 AMOLED</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="seg" role="group" aria-label="Language">
+        <button type="button" id="btnLangJa">日本語</button>
+        <button type="button" id="btnLangEn">EN</button>
+      </div>
+      <span id="connBadge" class="badge">未接続</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Auth Card (placed first for mobile ease-of-use) -->
+    <section class="card auth-span" id="authCard">
+      <div id="authFormWrap" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="card-header">
+          <h2 class="card-title" data-i18n="authTitle">パスコード認証</h2>
+          <span id="authBadge" class="badge warn">未認証</span>
+        </div>
+        <div class="hint" data-i18n="authHint">実機画面に表示された 2 桁の数字を入力してください。</div>
+        <div class="auth-row">
+          <input type="text" id="codeInput" class="auth-code-input" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="00" />
+          <button type="button" class="btn primary" id="btnAuth" data-i18n="btnAuth">認証</button>
+        </div>
+        <div id="authFeedback" class="hint"></div>
+      </div>
+
+      <div id="authBarWrap" class="auth-bar hidden">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="badge ok" data-i18n="authOk">認証済み</span>
+          <span id="authSessionNote" class="hint"></span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn danger sm" id="btnStopTransfer" data-i18n="btnStop">転送停止</button>
+          <button type="button" class="btn sm" id="btnLogout" data-i18n="btnLogout">切断</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Left Column: Editor & Upload -->
+    <section class="col">
+      <div class="card" id="editorCard">
+        <div class="card-header">
+          <h2 class="card-title" data-i18n="editorTitle">写真プレビュー &amp; アップロード</h2>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <label class="hint" style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="checkbox" id="chkCirclePreview" checked /> <span data-i18n="circleMask">円形マスク</span>
+            </label>
+            <button type="button" class="btn sm" id="btnChooseFile" data-i18n="chooseFile">写真を選択</button>
+          </div>
+        </div>
+        <input type="file" id="fileInput" accept="image/*" class="hidden" />
+
+        <div class="orb-stage-wrap">
+          <div id="orbFrame" class="orb-frame circular-clip">
+            <canvas id="orbCanvas" width="466" height="466" class="empty"></canvas>
+            <div id="orbGuide" class="orb-guide"></div>
+          </div>
+          <div class="hint" data-i18n="gestureHint">ドラッグ移動・ピンチズーム・ダブルタップでリセット</div>
+          <div class="hint" id="imageMetrics"></div>
+        </div>
+
+        <div class="controls-grid">
+          <div class="slider-row">
+            <label for="zoomSlider" data-i18n="zoomLabel">ズーム</label>
+            <input type="range" id="zoomSlider" min="0.50" max="4.00" step="0.01" value="1.00" />
+            <output id="zoomOut">1.00x</output>
+          </div>
+          <div class="slider-row">
+            <label for="fadeSlider" data-i18n="fadeLabel">外周黒フェード</label>
+            <input type="range" id="fadeSlider" min="0" max="100" step="1" value="0" />
+            <output id="fadeOut">0% (なし)</output>
+          </div>
+        </div>
+
+        <div class="row-actions">
+          <button type="button" class="btn sm" id="btnResetView" data-i18n="resetView">リセット</button>
+          <span id="jpegSizeBadge" class="badge">JPEG: --</span>
+        </div>
+
+        <details>
+          <summary><span data-i18n="advTitle">詳細設定</span></summary>
+          <div class="details-body">
+            <div class="slider-row">
+              <label for="qualitySlider" data-i18n="qualityLabel">JPEG 品質</label>
+              <input type="range" id="qualitySlider" min="0.70" max="0.95" step="0.01" value="0.90" />
+              <output id="qualityOut">0.90</output>
+            </div>
+            <div>
+              <button type="button" class="btn sm" id="btnDownloadJpeg" disabled data-i18n="downloadJpeg">JPEG を保存</button>
+            </div>
+          </div>
+        </details>
+
+        <button type="button" class="btn primary block" id="btnUpload" disabled>先に上の 2 桁コードを入力してください</button>
+        <div id="uploadResult" class="status-banner hidden"></div>
+      </div>
+    </section>
+
+    <!-- Right Column: Memo/Exif & Gallery -->
+    <section class="col">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title" data-i18n="metaTitle">メモ &amp; Exif</h2>
+          <span id="exifStatusBadge" class="badge">Exif: 待機中</span>
+        </div>
+
+        <div class="field">
+          <label for="exifMemo"><span data-i18n="lblMemo">メモ（ASCII 最大 80 文字）</span><span id="cntMemo">0/80</span></label>
+          <input type="text" id="exifMemo" maxlength="80" placeholder="実機タップ時に表示する短いメモ" data-i18n-placeholder="phMemo" />
+        </div>
+
+        <div id="asciiWarn" class="warn-text hidden" data-i18n="asciiWarn">非 ASCII 文字が含まれています。実機では '?' に置換されます。</div>
+
+        <details id="exifDetails">
+          <summary>
+            <span data-i18n="exifDetailsTitle">Exif 詳細</span>
+            <span id="exifSummaryText" class="hint" style="font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+          </summary>
+          <div class="details-body">
+            <div class="form-grid">
+              <div class="field">
+                <label for="exifCamera"><span data-i18n="lblCamera">カメラ</span><span id="cntCamera">0/48</span></label>
+                <input type="text" id="exifCamera" maxlength="48" placeholder="LEICA M11" data-i18n-placeholder="phCamera" />
+              </div>
+              <div class="field">
+                <label for="exifLens"><span data-i18n="lblLens">レンズ</span><span id="cntLens">0/64</span></label>
+                <input type="text" id="exifLens" maxlength="64" placeholder="Summilux-M 35mm f/1.4" data-i18n-placeholder="phLens" />
+              </div>
+              <div class="field">
+                <label for="exifFocal"><span data-i18n="lblFocal">焦点距離</span></label>
+                <input type="text" id="exifFocal" maxlength="16" placeholder="35mm" data-i18n-placeholder="phFocal" />
+              </div>
+              <div class="field">
+                <label for="exifAperture"><span data-i18n="lblAperture">F値</span></label>
+                <input type="text" id="exifAperture" maxlength="16" placeholder="f/1.4" data-i18n-placeholder="phAperture" />
+              </div>
+              <div class="field">
+                <label for="exifShutter"><span data-i18n="lblShutter">シャッター速度</span></label>
+                <input type="text" id="exifShutter" maxlength="16" placeholder="1/250s" data-i18n-placeholder="phShutter" />
+              </div>
+              <div class="field">
+                <label for="exifIso"><span data-i18n="lblIso">ISO 感度</span></label>
+                <input type="text" id="exifIso" maxlength="16" placeholder="ISO 400" data-i18n-placeholder="phIso" />
+              </div>
+              <div class="field full">
+                <label for="exifDate"><span data-i18n="lblDate">撮影日時</span></label>
+                <input type="text" id="exifDate" maxlength="24" placeholder="2026-05-01 18:30" data-i18n-placeholder="phDate" />
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title" data-i18n="galleryTitle">本体ギャラリー &amp; 容量</h2>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span id="storageBadge" class="badge">0 枚</span>
+            <button type="button" class="btn sm" id="btnRefreshGallery" disabled data-i18n="btnRefresh">更新</button>
+          </div>
+        </div>
+        <div class="meter"><div id="storageBar"></div></div>
+        <div id="storageText" class="hint">容量: --</div>
+        <div id="galleryList" class="gallery-list">
+          <div class="hint" data-i18n="galleryLocked">本体内の写真を表示するには 2 桁コードで認証してください。</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const CANVAS_SIZE = 466;
+      const RADIUS = 233;
+      const MAX_JPEG_BYTES = 262144;
+      const baseUrl = (location.protocol === "http:" || location.protocol === "https:")
+        ? location.origin
+        : "http://192.168.4.1";
+
+      // ---------- DOM Refs ----------
+      const el = (id) => document.getElementById(id);
+      const btnLangJa = el("btnLangJa");
+      const btnLangEn = el("btnLangEn");
+      const connBadge = el("connBadge");
+      const authFormWrap = el("authFormWrap");
+      const authBarWrap = el("authBarWrap");
+      const authBadge = el("authBadge");
+      const authSessionNote = el("authSessionNote");
+      const codeInput = el("codeInput");
+      const btnAuth = el("btnAuth");
+      const btnLogout = el("btnLogout");
+      const btnStopTransfer = el("btnStopTransfer");
+      const authFeedback = el("authFeedback");
+
+      const editorCard = el("editorCard");
+      const fileInput = el("fileInput");
+      const btnChooseFile = el("btnChooseFile");
+      const chkCirclePreview = el("chkCirclePreview");
+      const orbFrame = el("orbFrame");
+      const orbGuide = el("orbGuide");
+      const orbCanvas = el("orbCanvas");
+      const ctx = orbCanvas.getContext("2d");
+      const imageMetrics = el("imageMetrics");
+      const zoomSlider = el("zoomSlider");
+      const zoomOut = el("zoomOut");
+      const fadeSlider = el("fadeSlider");
+      const fadeOut = el("fadeOut");
+      const qualitySlider = el("qualitySlider");
+      const qualityOut = el("qualityOut");
+      const btnResetView = el("btnResetView");
+      const btnDownloadJpeg = el("btnDownloadJpeg");
+      const jpegSizeBadge = el("jpegSizeBadge");
+      const btnUpload = el("btnUpload");
+      const uploadResult = el("uploadResult");
+
+      const exifStatusBadge = el("exifStatusBadge");
+      const exifSummaryText = el("exifSummaryText");
+      const asciiWarn = el("asciiWarn");
+      const fields = {
+        camera: el("exifCamera"),
+        lens: el("exifLens"),
+        focal_length: el("exifFocal"),
+        aperture: el("exifAperture"),
+        shutter: el("exifShutter"),
+        iso: el("exifIso"),
+        date: el("exifDate"),
+        memo: el("exifMemo"),
+      };
+
+      const btnRefreshGallery = el("btnRefreshGallery");
+      const storageBadge = el("storageBadge");
+      const storageBar = el("storageBar");
+      const storageText = el("storageText");
+      const galleryList = el("galleryList");
+
+      // ---------- i18n (Default: Japanese) ----------
+      const I18N = {
+        ja: {
+          subtitle: "466×466 円形 AMOLED",
+          authTitle: "パスコード認証",
+          authLocked: "未認証",
+          authOk: "認証済み",
+          authHint: "実機画面に表示された 2 桁の数字を入力してください。",
+          btnAuth: "認証",
+          btnLogout: "切断",
+          btnStop: "転送停止",
+          editorTitle: "写真プレビュー & アップロード",
+          circleMask: "円形マスク",
+          chooseFile: "写真を選択",
+          gestureHint: "ドラッグ移動・ピンチズーム・ダブルタップでリセット",
+          canvasEmpty: "タップして写真を選択",
+          zoomLabel: "ズーム",
+          fadeLabel: "外周黒フェード",
+          fadeOff: "0% (なし)",
+          resetView: "リセット",
+          advTitle: "詳細設定",
+          qualityLabel: "JPEG 品質",
+          downloadJpeg: "JPEG を保存",
+          btnUpload: "PhotoOrb へアップロード",
+          btnUploadNeedAuth: "先に上の 2 桁コードを入力してください",
+          btnUploadNeedPhoto: "写真を選択してください",
+          nextPhotoBtn: "次の写真を選ぶ",
+          confirmDelete: "この写真を PhotoOrb から削除しますか？",
+          metaTitle: "メモ & Exif",
+          exifWaiting: "Exif: 待機中",
+          exifParsed: "Exif: 読込済",
+          exifNone: "Exif: なし",
+          exifDetailsTitle: "Exif 詳細",
+          lblCamera: "カメラ",
+          lblLens: "レンズ",
+          lblFocal: "焦点距離",
+          lblAperture: "F値",
+          lblShutter: "シャッター速度",
+          lblIso: "ISO 感度",
+          lblDate: "撮影日時",
+          lblMemo: "メモ（ASCII 最大 80 文字）",
+          phCamera: "LEICA M11",
+          phLens: "Summilux-M 35mm f/1.4",
+          phFocal: "35mm",
+          phAperture: "f/1.4",
+          phShutter: "1/250s",
+          phIso: "ISO 400",
+          phDate: "2026-05-01 18:30",
+          phMemo: "実機タップ時に表示する短いメモ",
+          asciiWarn: "非 ASCII 文字が含まれています。実機では '?' に置換されます。",
+          galleryTitle: "本体ギャラリー & 容量",
+          btnRefresh: "更新",
+          galleryLocked: "本体内の写真を表示するには 2 桁コードで認証してください。",
+          galleryEmpty: "本体内に写真はまだ保存されていません。",
+          connUnreachable: "未接続",
+          storageCount: "{n} 枚",
+          storageText: "使用 {used} MB / {total} MB（空き {free} MB）",
+          storageEmpty: "容量: --",
+          editMemoBtn: "メモ編集",
+          deleteBtn: "削除",
+          promptMemo: "ASCII メモを編集（最大 80 文字）:",
+          noExifData: "Exif 情報なし",
+          verifying: "認証中...",
+          authSuccess: "有効期限 {sec} 秒",
+          authLockedMsg: "試行回数超過のため {sec} 秒間ロックされています。",
+          authInvalidMsg: "コードが一致しません（残り試行 {rem} 回）。",
+          authErrMsg: "認証エラー: {err}",
+          connErrMsg: "通信エラー: {msg}",
+          sessionCleared: "セッションを切断しました。",
+          uploadingMsg: "アップロード中...",
+          uploadedMsg: "アップロード完了！（ID {id} / {bytes} bytes）",
+          upload401: "セッションが失効または未認証です。",
+          uploadFail: "アップロード失敗（{status}）: {detail}",
+          uploadErr: "アップロードエラー: {msg}",
+          stopRequested: "転送モードを終了しました。実機に写真が表示されます。",
+        },
+        en: {
+          subtitle: "466×466 Circular AMOLED",
+          authTitle: "Passcode Auth",
+          authLocked: "Locked",
+          authOk: "Authenticated",
+          authHint: "Enter the 2-digit code shown on the PhotoOrb screen.",
+          btnAuth: "Verify",
+          btnLogout: "Disconnect",
+          btnStop: "Stop Transfer",
+          editorTitle: "Photo Preview & Upload",
+          circleMask: "Circular Mask",
+          chooseFile: "Select Photo",
+          gestureHint: "Drag · Pinch to zoom · Double-tap reset",
+          canvasEmpty: "Tap to select a photo",
+          zoomLabel: "Zoom",
+          fadeLabel: "Outer Black Fade",
+          fadeOff: "0% (Off)",
+          resetView: "Reset",
+          advTitle: "Advanced",
+          qualityLabel: "JPEG Quality",
+          downloadJpeg: "Save JPEG",
+          btnUpload: "Upload to PhotoOrb",
+          btnUploadNeedAuth: "Enter the 2-digit code above first",
+          btnUploadNeedPhoto: "Select a photo first",
+          nextPhotoBtn: "Next Photo",
+          confirmDelete: "Delete this photo from PhotoOrb?",
+          metaTitle: "Memo & Exif",
+          exifWaiting: "Exif: Waiting",
+          exifParsed: "Exif: Parsed",
+          exifNone: "Exif: None",
+          exifDetailsTitle: "Exif Details",
+          lblCamera: "Camera",
+          lblLens: "Lens",
+          lblFocal: "Focal Length",
+          lblAperture: "Aperture",
+          lblShutter: "Shutter Speed",
+          lblIso: "ISO",
+          lblDate: "Date",
+          lblMemo: "Memo (ASCII max 80 chars)",
+          phCamera: "LEICA M11",
+          phLens: "Summilux-M 35mm f/1.4",
+          phFocal: "35mm",
+          phAperture: "f/1.4",
+          phShutter: "1/250s",
+          phIso: "ISO 400",
+          phDate: "2026-05-01 18:30",
+          phMemo: "Short note shown on tap overlay",
+          asciiWarn: "Non-ASCII characters detected. Device displays '?' for non-ASCII characters.",
+          galleryTitle: "Device Gallery & Storage",
+          btnRefresh: "Refresh",
+          galleryLocked: "Authenticate with the 2-digit code to view device photos.",
+          galleryEmpty: "No photos on device yet.",
+          connUnreachable: "Offline",
+          storageCount: "{n} photos",
+          storageText: "Used {used} MB / {total} MB ({free} MB free)",
+          storageEmpty: "Storage: --",
+          editMemoBtn: "Edit Memo",
+          deleteBtn: "Delete",
+          promptMemo: "Edit ASCII memo (max 80 chars):",
+          noExifData: "No Exif Data",
+          verifying: "Verifying...",
+          authSuccess: "Expires in {sec}s",
+          authLockedMsg: "Locked for {sec}s after too many failed attempts.",
+          authInvalidMsg: "Invalid code. Attempts remaining: {rem}",
+          authErrMsg: "Auth error: {err}",
+          connErrMsg: "Connection error: {msg}",
+          sessionCleared: "Session cleared.",
+          uploadingMsg: "Uploading...",
+          uploadedMsg: "Uploaded! (ID {id} / {bytes} bytes)",
+          upload401: "Session expired or unauthorized.",
+          uploadFail: "Upload failed ({status}): {detail}",
+          uploadErr: "Upload error: {msg}",
+          stopRequested: "Transfer stopped. Your photos are now on PhotoOrb.",
+        },
+      };
+
+      function getSavedLang() {
+        try {
+          return localStorage.getItem("photoorb_lang") === "en" ? "en" : "ja";
+        } catch {
+          return "ja";
+        }
+      }
+
+      function getSavedToken() {
+        try {
+          return sessionStorage.getItem("photoorb_token") || "";
+        } catch {
+          return "";
+        }
+      }
+
+      function setSavedToken(tok) {
+        state.token = tok || "";
+        try {
+          if (state.token) sessionStorage.setItem("photoorb_token", state.token);
+          else sessionStorage.removeItem("photoorb_token");
+        } catch {}
+      }
+
+      // ---------- App State ----------
+      const state = {
+        lang: getSavedLang(),
+        token: "",
+        sourceBitmap: null,
+        sourceLabel: "",
+        sourceWidth: 0,
+        sourceHeight: 0,
+        baseScale: 1,
+        zoom: 1.0,
+        panX: 0,
+        panY: 0,
+        fadePercent: 0,
+        jpegQuality: 0.90,
+        exifState: "waiting",
+        lastStatusInfo: null,
+        lastJpegBlob: null,
+        lastPorbBuffer: null,
+        dragging: false,
+        dragStartX: 0,
+        dragStartY: 0,
+        panStartX: 0,
+        panStartY: 0,
+      };
+
+      const activePointers = new Map();
+      let pinchStart = null;
+      let galleryBlobUrls = [];
+      let authSubmitting = false;
+      let lastTapTime = 0;
+      let lastTapX = 0;
+      let lastTapY = 0;
+      let tapStartX = 0;
+      let tapStartY = 0;
+      let tapMoved = false;
+      let wasSingleTouch = false;
+
+      function t(key, vars) {
+        const dict = I18N[state.lang] || I18N.ja;
+        let text = dict[key] ?? I18N.en[key] ?? key;
+        if (vars) {
+          for (const [k, v] of Object.entries(vars)) {
+            text = text.replaceAll(`{${k}}`, String(v));
+          }
+        }
+        return text;
+      }
+
+      function updateFadeOutput() {
+        if (state.fadePercent === 0) {
+          fadeOut.textContent = t("fadeOff");
+        } else {
+          const rStartPct = (100 - 0.5 * state.fadePercent).toFixed(1).replace(/\.0$/, "");
+          fadeOut.textContent = `${state.fadePercent}% (${rStartPct}%→100%)`;
+        }
+      }
+
+      function updateExifBadge() {
+        const map = {
+          waiting: ["exifWaiting", "badge"],
+          parsed: ["exifParsed", "badge ok"],
+          none: ["exifNone", "badge"],
+        };
+        const [k, cls] = map[state.exifState] || map.waiting;
+        exifStatusBadge.textContent = t(k);
+        exifStatusBadge.className = cls;
+      }
+
+      function updateExifSummary() {
+        const parts = [
+          fields.camera.value.trim(),
+          fields.focal_length.value.trim(),
+          fields.aperture.value.trim(),
+          fields.iso.value.trim(),
+        ].filter(Boolean);
+        exifSummaryText.textContent = parts.join(" · ");
+      }
+
+      function applyLanguage(lang) {
+        state.lang = lang === "en" ? "en" : "ja";
+        try { localStorage.setItem("photoorb_lang", state.lang); } catch {}
+        document.documentElement.lang = state.lang;
+        btnLangJa.classList.toggle("active", state.lang === "ja");
+        btnLangEn.classList.toggle("active", state.lang === "en");
+
+        document.querySelectorAll("[data-i18n]").forEach((node) => {
+          node.textContent = t(node.dataset.i18n);
+        });
+        document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
+          node.placeholder = t(node.dataset.i18nPlaceholder);
+        });
+
+        updateFadeOutput();
+        updateExifBadge();
+        imageMetrics.textContent = state.sourceBitmap
+          ? `${state.sourceLabel} — ${state.sourceWidth}×${state.sourceHeight}`
+          : "";
+        if (state.lastStatusInfo) {
+          updateStorageMeter(state.lastStatusInfo);
+        } else {
+          storageBadge.textContent = t("storageCount", { n: 0 });
+          storageText.textContent = t("storageEmpty");
+        }
+        setAuthenticatedUi(Boolean(state.token));
+        renderOrb();
+        if (state.token) refreshGallery();
+      }
+
+      // ---------- Pure-JS Exif Parser (JPEG APP1 TIFF) ----------
+      function parseExifFromBuffer(buf) {
+        const view = new DataView(buf);
+        if (view.byteLength < 12 || view.getUint16(0, false) !== 0xFFD8) {
+          return null;
+        }
+        let offset = 2;
+        while (offset + 4 <= view.byteLength) {
+          const marker = view.getUint16(offset, false);
+          offset += 2;
+          if (marker === 0xFFDA || marker === 0xFFD9) break;
+          if ((marker & 0xFF00) !== 0xFF00) break;
+          if (offset + 2 > view.byteLength) break;
+          const segLen = view.getUint16(offset, false);
+          if (segLen < 2 || offset + segLen > view.byteLength) break;
+
+          if (marker === 0xFFE1 && segLen >= 8) {
+            const sig = readAscii(view, offset + 2, 6);
+            if (sig === "Exif\0\0") {
+              return parseTiff(view, offset + 8);
+            }
+          }
+          offset += segLen;
+        }
+        return null;
+      }
+
+      function readAscii(view, start, len) {
+        let out = "";
+        for (let i = 0; i < len && start + i < view.byteLength; i++) {
+          out += String.fromCharCode(view.getUint8(start + i));
+        }
+        return out;
+      }
+
+      function parseTiff(view, tiffStart) {
+        if (tiffStart + 8 > view.byteLength) return null;
+        const endian = readAscii(view, tiffStart, 2);
+        const le = endian === "II";
+        if (!le && endian !== "MM") return null;
+        if (view.getUint16(tiffStart + 2, le) !== 42) return null;
+        const ifd0Offset = view.getUint32(tiffStart + 4, le);
+        const ifd0 = readIfd(view, tiffStart, tiffStart + ifd0Offset, le);
+
+        let exifIfd = {};
+        if (ifd0[0x8769]) {
+          exifIfd = readIfd(view, tiffStart, tiffStart + ifd0[0x8769], le);
+        }
+
+        const make = cleanStr(ifd0[0x010F]);
+        const model = cleanStr(ifd0[0x0110]);
+        let camera = model;
+        if (make && model) {
+          camera = model.toLowerCase().startsWith(make.toLowerCase()) ? model : `${make} ${model}`;
+        } else if (make) {
+          camera = make;
+        }
+
+        const lens = cleanStr(exifIfd[0xA434]);
+        const focalVal = exifIfd[0x920A];
+        const fnumVal = exifIfd[0x829D];
+        const expVal = exifIfd[0x829A];
+        const isoVal = exifIfd[0x8827] ?? exifIfd[0x8833];
+        const dateRaw = cleanStr(exifIfd[0x9003] || ifd0[0x0132]);
+
+        let focal_length = "";
+        if (typeof focalVal === "number" && focalVal > 0) {
+          focal_length = `${Number.isInteger(focalVal) ? focalVal : focalVal.toFixed(1)}mm`;
+        }
+
+        let aperture = "";
+        if (typeof fnumVal === "number" && fnumVal > 0) {
+          aperture = `f/${Number.isInteger(fnumVal) ? fnumVal : fnumVal.toFixed(1).replace(/\.0$/, "")}`;
+        }
+
+        let shutter = "";
+        if (typeof expVal === "number" && expVal > 0) {
+          if (expVal < 1) {
+            shutter = `1/${Math.round(1 / expVal)}s`;
+          } else {
+            shutter = `${Number.isInteger(expVal) ? expVal : expVal.toFixed(1)}s`;
+          }
+        }
+
+        let iso = "";
+        if (typeof isoVal === "number" && isoVal > 0) {
+          iso = `ISO ${isoVal}`;
+        }
+
+        let date = "";
+        if (dateRaw && /^\d{4}:\d{2}:\d{2}/.test(dateRaw)) {
+          date = dateRaw.slice(0, 10).replace(/:/g, "-") + (dateRaw.length >= 16 ? " " + dateRaw.slice(11, 16) : "");
+        }
+
+        return { camera, lens, focal_length, aperture, shutter, iso, date };
+      }
+
+      function cleanStr(v) {
+        return typeof v === "string" ? v.replace(/\0+$/, "").trim() : "";
+      }
+
+      function readIfd(view, tiffStart, dirOffset, le) {
+        const result = {};
+        if (dirOffset + 2 > view.byteLength) return result;
+        const count = view.getUint16(dirOffset, le);
+        for (let i = 0; i < count; i++) {
+          const entry = dirOffset + 2 + i * 12;
+          if (entry + 12 > view.byteLength) break;
+          const tag = view.getUint16(entry, le);
+          const type = view.getUint16(entry + 2, le);
+          const num = view.getUint32(entry + 4, le);
+          const valOffsetField = entry + 8;
+
+          const typeSize = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 }[type];
+          if (!typeSize) continue;
+          const byteCount = num * typeSize;
+          const dataPos = byteCount <= 4 ? valOffsetField : tiffStart + view.getUint32(valOffsetField, le);
+          if (dataPos < 0 || dataPos + byteCount > view.byteLength) continue;
+
+          if (type === 2) {
+            result[tag] = readAscii(view, dataPos, num);
+          } else if (type === 3 && num >= 1) {
+            result[tag] = view.getUint16(dataPos, le);
+          } else if (type === 4 && num >= 1) {
+            result[tag] = view.getUint32(dataPos, le);
+          } else if ((type === 5 || type === 10) && num >= 1) {
+            const n = type === 5 ? view.getUint32(dataPos, le) : view.getInt32(dataPos, le);
+            const d = type === 5 ? view.getUint32(dataPos + 4, le) : view.getInt32(dataPos + 4, le);
+            result[tag] = d !== 0 ? n / d : 0;
+          }
+        }
+        return result;
+      }
+
+      // ---------- ASCII Sanitization & Counters ----------
+      function sanitizeAscii(str, maxLen) {
+        let out = "";
+        for (const ch of (str || "")) {
+          const code = ch.charCodeAt(0);
+          if (code >= 0x20 && code <= 0x7E) {
+            out += ch;
+          } else if (code > 0x7E) {
+            out += "?";
+          }
+          if (out.length >= maxLen) break;
+        }
+        return out.trim();
+      }
+
+      function updateMetaValidation() {
+        el("cntCamera").textContent = `${fields.camera.value.length}/48`;
+        el("cntLens").textContent = `${fields.lens.value.length}/64`;
+        el("cntMemo").textContent = `${fields.memo.value.length}/80`;
+
+        const hasNonAscii = Object.values(fields).some((inp) => /[^\x20-\x7E]/.test(inp.value));
+        asciiWarn.classList.toggle("hidden", !hasNonAscii);
+        updateExifSummary();
+        rebuildPorbFrame();
+      }
+
+      Object.values(fields).forEach((inp) => inp.addEventListener("input", updateMetaValidation));
+
+      // ---------- Canvas Rendering & Outer Black Fade ----------
+      function renderOrb() {
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+        if (state.sourceBitmap) {
+          const scale = state.baseScale * state.zoom;
+          const drawW = state.sourceWidth * scale;
+          const drawH = state.sourceHeight * scale;
+          const drawX = RADIUS - drawW / 2 + state.panX;
+          const drawY = RADIUS - drawH / 2 + state.panY;
+
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(state.sourceBitmap, drawX, drawY, drawW, drawH);
+        } else {
+          ctx.fillStyle = "#0c1018";
+          ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+          ctx.fillStyle = "#6c7c99";
+          ctx.font = "600 16px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(t("canvasEmpty"), RADIUS, RADIUS);
+        }
+
+        // Outer Black Fade (SPEC.md section 4.3)
+        const p = state.fadePercent;
+        if (p > 0) {
+          const rStart = RADIUS * (1 - 0.5 * (p / 100));
+          const rEnd = RADIUS;
+          const grad = ctx.createRadialGradient(RADIUS, RADIUS, rStart, RADIUS, RADIUS, rEnd);
+          const steps = 16;
+          for (let i = 0; i <= steps; i++) {
+            const frac = i / steps;
+            const alpha = 3 * frac * frac - 2 * frac * frac * frac; // smoothstep
+            grad.addColorStop(frac, `rgba(0, 0, 0, ${alpha.toFixed(4)})`);
+          }
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+        }
+
+        scheduleJpegEncode();
+      }
+
+      let encodeTimer = null;
+      function scheduleJpegEncode() {
+        if (!state.sourceBitmap) return;
+        clearTimeout(encodeTimer);
+        encodeTimer = setTimeout(encodeCanvasToJpeg, 60);
+      }
+
+      function encodeCanvasToJpeg() {
+        orbCanvas.toBlob((blob) => {
+          if (!blob) return;
+          state.lastJpegBlob = blob;
+          const kb = (blob.size / 1024).toFixed(1);
+          jpegSizeBadge.textContent = `JPEG: ${kb} KB`;
+          jpegSizeBadge.className = "badge " + (blob.size > MAX_JPEG_BYTES ? "danger" : "ok");
+          btnDownloadJpeg.disabled = false;
+          rebuildPorbFrame();
+        }, "image/jpeg", state.jpegQuality);
+      }
+
+      async function rebuildPorbFrame() {
+        if (!state.lastJpegBlob) {
+          state.lastPorbBuffer = null;
+          updateUploadButtonState();
+          return;
+        }
+        const metaObj = {
+          schema_version: 1,
+          camera: sanitizeAscii(fields.camera.value, 48),
+          lens: sanitizeAscii(fields.lens.value, 64),
+          focal_length: sanitizeAscii(fields.focal_length.value, 16),
+          aperture: sanitizeAscii(fields.aperture.value, 16),
+          shutter: sanitizeAscii(fields.shutter.value, 16),
+          iso: sanitizeAscii(fields.iso.value, 16),
+          date: sanitizeAscii(fields.date.value, 24),
+          memo: sanitizeAscii(fields.memo.value, 80),
+          fade_percent: state.fadePercent,
+        };
+        const metaBytes = new TextEncoder().encode(JSON.stringify(metaObj));
+        const jpegBuf = new Uint8Array(await state.lastJpegBlob.arrayBuffer());
+        const totalLen = 8 + metaBytes.length + jpegBuf.length;
+        const frame = new Uint8Array(totalLen);
+        frame[0] = 0x50; // P
+        frame[1] = 0x4F; // O
+        frame[2] = 0x52; // R
+        frame[3] = 0x42; // B
+        const dv = new DataView(frame.buffer);
+        dv.setUint32(4, metaBytes.length, true);
+        frame.set(metaBytes, 8);
+        frame.set(jpegBuf, 8 + metaBytes.length);
+
+        state.lastPorbBuffer = frame;
+        updateUploadButtonState();
+      }
+
+      function setUploadBanner(kind, message, withNextBtn) {
+        if (!message) {
+          uploadResult.className = "status-banner hidden";
+          uploadResult.innerHTML = "";
+          return;
+        }
+        uploadResult.className = "status-banner " + (kind === "ok" ? "ok" : kind === "err" ? "err" : "");
+        uploadResult.innerHTML = "";
+        const span = document.createElement("span");
+        span.textContent = message;
+        uploadResult.appendChild(span);
+        if (withNextBtn) {
+          const nextBtn = document.createElement("button");
+          nextBtn.type = "button";
+          nextBtn.className = "btn sm primary";
+          nextBtn.textContent = t("nextPhotoBtn");
+          nextBtn.addEventListener("click", () => fileInput.click());
+          uploadResult.appendChild(nextBtn);
+        }
+      }
+
+      // ---------- Image Loading ----------
+      async function loadImageFile(file) {
+        if (!file) return;
+        fields.memo.value = "";
+        setUploadBanner("", "", false);
+        const buf = await file.arrayBuffer();
+        const exif = parseExifFromBuffer(buf);
+        if (exif) {
+          fields.camera.value = exif.camera || "";
+          fields.lens.value = exif.lens || "";
+          fields.focal_length.value = exif.focal_length || "";
+          fields.aperture.value = exif.aperture || "";
+          fields.shutter.value = exif.shutter || "";
+          fields.iso.value = exif.iso || "";
+          fields.date.value = exif.date || "";
+          state.exifState = "parsed";
+        } else {
+          state.exifState = "none";
+        }
+        updateExifBadge();
+        updateMetaValidation();
+
+        let bitmap;
+        try {
+          bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+        } catch {
+          const url = URL.createObjectURL(file);
+          const img = new Image();
+          await new Promise((res, rej) => {
+            img.onload = res;
+            img.onerror = rej;
+            img.src = url;
+          });
+          bitmap = img;
+        }
+        setLoadedBitmap(bitmap, bitmap.width || bitmap.naturalWidth, bitmap.height || bitmap.naturalHeight, file.name);
+      }
+
+      function setLoadedBitmap(bitmap, w, h, label) {
+        if (state.sourceBitmap && typeof state.sourceBitmap.close === "function") {
+          state.sourceBitmap.close();
+        }
+        state.sourceBitmap = bitmap;
+        state.sourceLabel = label;
+        state.sourceWidth = w;
+        state.sourceHeight = h;
+        state.baseScale = CANVAS_SIZE / Math.min(w, h);
+        state.zoom = 1.0;
+        state.panX = 0;
+        state.panY = 0;
+        orbCanvas.classList.remove("empty");
+        zoomSlider.value = "1.00";
+        zoomOut.textContent = "1.00x";
+        imageMetrics.textContent = `${label} — ${w}×${h}`;
+        renderOrb();
+      }
+
+      // ---------- Editor Interaction Events (Drag, Pinch-to-Zoom, Wheel) ----------
+      btnChooseFile.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", (e) => {
+        if (e.target.files && e.target.files[0]) {
+          loadImageFile(e.target.files[0]);
+        }
+        e.target.value = "";
+      });
+
+      orbCanvas.addEventListener("click", () => {
+        if (!state.sourceBitmap) {
+          fileInput.click();
+        }
+      });
+
+      editorCard.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        editorCard.classList.add("dragover");
+      });
+      editorCard.addEventListener("dragleave", () => editorCard.classList.remove("dragover"));
+      editorCard.addEventListener("drop", (e) => {
+        e.preventDefault();
+        editorCard.classList.remove("dragover");
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+          loadImageFile(e.dataTransfer.files[0]);
+        }
+      });
+
+      chkCirclePreview.addEventListener("change", () => {
+        orbFrame.classList.toggle("circular-clip", chkCirclePreview.checked);
+        orbGuide.classList.toggle("visible", !chkCirclePreview.checked);
+      });
+
+      // Prevent browser native pinch/scroll while manipulating loaded photo on mobile
+      orbCanvas.addEventListener("touchstart", (e) => {
+        if (state.sourceBitmap) e.preventDefault();
+      }, { passive: false });
+      orbCanvas.addEventListener("touchmove", (e) => {
+        if (state.sourceBitmap) e.preventDefault();
+      }, { passive: false });
+
+      function snapshotTwoFingerPinch() {
+        const pts = Array.from(activePointers.values());
+        if (pts.length < 2) return null;
+        const dx = pts[1].x - pts[0].x;
+        const dy = pts[1].y - pts[0].y;
+        return {
+          dist: Math.hypot(dx, dy),
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+          zoom: state.zoom,
+          panX: state.panX,
+          panY: state.panY,
+        };
+      }
+
+      orbCanvas.addEventListener("pointerdown", (e) => {
+        if (!state.sourceBitmap) return;
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        try { orbCanvas.setPointerCapture(e.pointerId); } catch {}
+
+        if (activePointers.size === 1) {
+          pinchStart = null;
+          state.dragging = true;
+          state.dragStartX = e.clientX;
+          state.dragStartY = e.clientY;
+          state.panStartX = state.panX;
+          state.panStartY = state.panY;
+          tapStartX = e.clientX;
+          tapStartY = e.clientY;
+          tapMoved = false;
+          wasSingleTouch = true;
+        } else if (activePointers.size === 2) {
+          state.dragging = false;
+          wasSingleTouch = false;
+          pinchStart = snapshotTwoFingerPinch();
+        }
+      });
+
+      orbCanvas.addEventListener("pointermove", (e) => {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        const rect = orbCanvas.getBoundingClientRect();
+        const ratio = CANVAS_SIZE / rect.width;
+
+        if (activePointers.size === 2 && pinchStart && pinchStart.dist > 4) {
+          wasSingleTouch = false;
+          const pts = Array.from(activePointers.values());
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const midX = (pts[0].x + pts[1].x) / 2;
+          const midY = (pts[0].y + pts[1].y) / 2;
+
+          const newZoom = Math.min(4.0, Math.max(0.5, pinchStart.zoom * (dist / pinchStart.dist)));
+          const anchorX = (pinchStart.midX - rect.left) * ratio - RADIUS;
+          const anchorY = (pinchStart.midY - rect.top) * ratio - RADIUS;
+          const curMidX = (midX - rect.left) * ratio - RADIUS;
+          const curMidY = (midY - rect.top) * ratio - RADIUS;
+          const zRatio = newZoom / pinchStart.zoom;
+
+          state.panX = curMidX + (pinchStart.panX - anchorX) * zRatio;
+          state.panY = curMidY + (pinchStart.panY - anchorY) * zRatio;
+          state.zoom = newZoom;
+
+          zoomSlider.value = state.zoom.toFixed(2);
+          zoomOut.textContent = `${state.zoom.toFixed(2)}x`;
+          renderOrb();
+        } else if (activePointers.size === 1 && state.dragging) {
+          if (Math.hypot(e.clientX - tapStartX, e.clientY - tapStartY) >= 12) {
+            tapMoved = true;
+          }
+          state.panX = state.panStartX + (e.clientX - state.dragStartX) * ratio;
+          state.panY = state.panStartY + (e.clientY - state.dragStartY) * ratio;
+          renderOrb();
+        }
+      });
+
+      function onPointerEnd(e) {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.delete(e.pointerId);
+        if (activePointers.size === 1) {
+          const rem = Array.from(activePointers.values())[0];
+          pinchStart = null;
+          wasSingleTouch = false;
+          state.dragging = true;
+          state.dragStartX = rem.x;
+          state.dragStartY = rem.y;
+          state.panStartX = state.panX;
+          state.panStartY = state.panY;
+        } else if (activePointers.size < 2) {
+          pinchStart = null;
+          if (activePointers.size === 0) {
+            state.dragging = false;
+            if (e.type === "pointerup" && state.sourceBitmap && wasSingleTouch && !tapMoved) {
+              const now = performance.now();
+              if (now - lastTapTime <= 320 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 28) {
+                state.zoom = 1.0;
+                state.panX = 0;
+                state.panY = 0;
+                zoomSlider.value = "1.00";
+                zoomOut.textContent = "1.00x";
+                renderOrb();
+                lastTapTime = 0;
+              } else {
+                lastTapTime = now;
+                lastTapX = e.clientX;
+                lastTapY = e.clientY;
+              }
+            }
+          }
+        }
+      }
+
+      orbCanvas.addEventListener("pointerup", onPointerEnd);
+      orbCanvas.addEventListener("pointercancel", onPointerEnd);
+
+      orbCanvas.addEventListener("wheel", (e) => {
+        if (!state.sourceBitmap) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.08 : -0.08;
+        state.zoom = Math.min(4.0, Math.max(0.5, Number((state.zoom + delta).toFixed(2))));
+        zoomSlider.value = state.zoom.toFixed(2);
+        zoomOut.textContent = `${state.zoom.toFixed(2)}x`;
+        renderOrb();
+      }, { passive: false });
+
+      zoomSlider.addEventListener("input", () => {
+        state.zoom = parseFloat(zoomSlider.value);
+        zoomOut.textContent = `${state.zoom.toFixed(2)}x`;
+        renderOrb();
+      });
+
+      fadeSlider.addEventListener("input", () => {
+        state.fadePercent = parseInt(fadeSlider.value, 10);
+        updateFadeOutput();
+        renderOrb();
+      });
+
+      qualitySlider.addEventListener("input", () => {
+        state.jpegQuality = parseFloat(qualitySlider.value);
+        qualityOut.textContent = state.jpegQuality.toFixed(2);
+        renderOrb();
+      });
+
+      btnResetView.addEventListener("click", () => {
+        state.zoom = 1.0;
+        state.panX = 0;
+        state.panY = 0;
+        zoomSlider.value = "1.00";
+        zoomOut.textContent = "1.00x";
+        renderOrb();
+      });
+
+      btnDownloadJpeg.addEventListener("click", () => {
+        if (!state.lastJpegBlob) return;
+        const a = document.createElement("a");
+        const url = URL.createObjectURL(state.lastJpegBlob);
+        a.href = url;
+        a.download = "photoorb_466x466.jpg";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+
+      // ---------- HTTP API Client ----------
+      async function apiFetchStatus() {
+        const headers = state.token ? { "X-Auth-Token": state.token } : {};
+        const res = await fetch(`${baseUrl}/api/status`, { headers });
+        return { status: res.status, data: await res.json() };
+      }
+
+      async function apiAuth(code) {
+        const res = await fetch(`${baseUrl}/api/auth`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            code,
+            client_epoch: Math.floor(Date.now() / 1000),
+            tz_offset_min: -new Date().getTimezoneOffset(),
+          }),
+        });
+        return { status: res.status, data: await res.json() };
+      }
+
+      async function apiListPhotos() {
+        const res = await fetch(`${baseUrl}/api/photos`, {
+          headers: { "X-Auth-Token": state.token },
+        });
+        return { status: res.status, data: await res.json() };
+      }
+
+      async function apiUploadPorb(frameUint8) {
+        const res = await fetch(`${baseUrl}/api/photos`, {
+          method: "POST",
+          headers: {
+            "X-Auth-Token": state.token,
+            "Content-Type": "application/octet-stream",
+          },
+          body: frameUint8,
+        });
+        return { status: res.status, data: await res.json() };
+      }
+
+      async function apiUpdateMeta(id, patch) {
+        const res = await fetch(`${baseUrl}/api/photos/${id}/meta`, {
+          method: "PUT",
+          headers: { "X-Auth-Token": state.token, "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        return { status: res.status, data: await res.json() };
+      }
+
+      async function apiDeletePhoto(id) {
+        const res = await fetch(`${baseUrl}/api/photos/${id}`, {
+          method: "DELETE",
+          headers: { "X-Auth-Token": state.token },
+        });
+        return { status: res.status, data: await res.json() };
+      }
+
+      async function apiStopTransfer() {
+        const res = await fetch(`${baseUrl}/api/transfer/stop`, {
+          method: "POST",
+          headers: { "X-Auth-Token": state.token },
+        });
+        return { status: res.status, data: await res.json() };
+      }
+
+      // ---------- UI Sync ----------
+      function updateUploadButtonState() {
+        if (!state.token) {
+          btnUpload.disabled = true;
+          btnUpload.textContent = t("btnUploadNeedAuth");
+          return;
+        }
+        if (!state.sourceBitmap) {
+          btnUpload.disabled = true;
+          btnUpload.textContent = t("btnUploadNeedPhoto");
+          return;
+        }
+        const ready = Boolean(
+          state.lastPorbBuffer &&
+          state.lastJpegBlob &&
+          state.lastJpegBlob.size <= MAX_JPEG_BYTES
+        );
+        btnUpload.disabled = !ready;
+        btnUpload.textContent = t("btnUpload");
+      }
+
+      function setAuthenticatedUi(authed) {
+        authFormWrap.classList.toggle("hidden", authed);
+        authBarWrap.classList.toggle("hidden", !authed);
+        authBadge.textContent = authed ? t("authOk") : t("authLocked");
+        authBadge.className = "badge " + (authed ? "ok" : "warn");
+        btnRefreshGallery.disabled = !authed;
+        if (!authed) {
+          authSessionNote.textContent = "";
+          clearGalleryBlobUrls();
+          galleryList.innerHTML = `<div class="hint">${t("galleryLocked")}</div>`;
+        }
+        updateUploadButtonState();
+      }
+
+      async function syncStatusAndGallery() {
+        try {
+          const { data } = await apiFetchStatus();
+          connBadge.textContent = data.ssid || "PhotoOrb";
+          connBadge.className = "badge ok";
+          updateStorageMeter(data);
+          if (state.token && !data.authenticated) {
+            setSavedToken("");
+            setAuthenticatedUi(false);
+          } else {
+            setAuthenticatedUi(Boolean(data.authenticated));
+            if (data.authenticated) await refreshGallery();
+          }
+        } catch {
+          connBadge.textContent = t("connUnreachable");
+          connBadge.className = "badge danger";
+          setAuthenticatedUi(false);
+        }
+      }
+
+      function updateStorageMeter(info) {
+        state.lastStatusInfo = info;
+        const total = info.total_bytes || (24 * 1024 * 1024);
+        const free = info.free_bytes ?? total;
+        const used = Math.max(0, total - free);
+        const pct = Math.min(100, (used / total) * 100);
+        storageBar.style.width = `${pct.toFixed(1)}%`;
+        storageBadge.textContent = t("storageCount", { n: info.photo_count ?? 0 });
+        storageText.textContent = t("storageText", {
+          used: (used / 1048576).toFixed(2),
+          total: (total / 1048576).toFixed(2),
+          free: (free / 1048576).toFixed(2),
+        });
+      }
+
+      function clearGalleryBlobUrls() {
+        for (const u of galleryBlobUrls) {
+          URL.revokeObjectURL(u);
+        }
+        galleryBlobUrls = [];
+      }
+
+      async function loadImageUrlWithToken(id) {
+        const res = await fetch(`${baseUrl}/api/photos/${id}/image`, {
+          headers: { "X-Auth-Token": state.token },
+        });
+        if (!res.ok) return "";
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        galleryBlobUrls.push(url);
+        return url;
+      }
+
+      async function refreshGallery() {
+        const { status, data } = await apiListPhotos();
+        if (status === 401) {
+          setSavedToken("");
+          setAuthenticatedUi(false);
+          return;
+        }
+        updateStorageMeter(data);
+        clearGalleryBlobUrls();
+        if (!data.photos || data.photos.length === 0) {
+          galleryList.innerHTML = `<div class="hint">${t("galleryEmpty")}</div>`;
+          return;
+        }
+        galleryList.innerHTML = "";
+        for (const item of data.photos) {
+          const row = document.createElement("div");
+          row.className = "gallery-item";
+
+          const img = document.createElement("img");
+          img.alt = item.id;
+          loadImageUrlWithToken(item.id).then((url) => { if (url) img.src = url; });
+
+          const metaDiv = document.createElement("div");
+          metaDiv.className = "gallery-meta";
+          const title = document.createElement("div");
+          title.className = "g-title";
+          title.textContent = `${item.id} — ${item.camera || "Photo"} (${(item.jpeg_bytes / 1024).toFixed(1)} KB)`;
+          const sub = document.createElement("div");
+          sub.className = "g-sub";
+          const stats = [item.focal_length, item.aperture, item.shutter, item.iso, item.memo].filter(Boolean).join(" · ");
+          sub.textContent = stats || t("noExifData");
+          metaDiv.append(title, sub);
+
+          const actions = document.createElement("div");
+          actions.style.display = "flex";
+          actions.style.gap = "6px";
+
+          const btnEdit = document.createElement("button");
+          btnEdit.className = "btn sm";
+          btnEdit.textContent = t("editMemoBtn");
+          btnEdit.addEventListener("click", async () => {
+            const nextMemo = prompt(t("promptMemo"), item.memo || "");
+            if (nextMemo === null) return;
+            const res = await apiUpdateMeta(item.id, { memo: sanitizeAscii(nextMemo, 80) });
+            if (res.status === 200) await refreshGallery();
+          });
+
+          const btnDel = document.createElement("button");
+          btnDel.className = "btn danger sm";
+          btnDel.textContent = t("deleteBtn");
+          btnDel.addEventListener("click", async () => {
+            if (!confirm(t("confirmDelete"))) return;
+            const res = await apiDeletePhoto(item.id);
+            if (res.status === 200) await refreshGallery();
+          });
+
+          actions.append(btnEdit, btnDel);
+          row.append(img, metaDiv, actions);
+          galleryList.appendChild(row);
+        }
+      }
+
+      // ---------- Auth & Action Handlers ----------
+      btnLangJa.addEventListener("click", () => applyLanguage("ja"));
+      btnLangEn.addEventListener("click", () => applyLanguage("en"));
+
+      async function submitAuth() {
+        if (authSubmitting) return;
+        const code = codeInput.value.trim();
+        if (!/^\d{2}$/.test(code)) return;
+        authSubmitting = true;
+        authFeedback.textContent = t("verifying");
+        try {
+          const res = await apiAuth(code);
+          if (res.status === 200) {
+            setSavedToken(res.data.token);
+            codeInput.value = "";
+            authFeedback.textContent = "";
+            authSessionNote.textContent = t("authSuccess", { sec: res.data.expires_in_sec });
+            setAuthenticatedUi(true);
+            await refreshGallery();
+          } else if (res.status === 429) {
+            codeInput.value = "";
+            authFeedback.textContent = t("authLockedMsg", { sec: res.data.retry_after_sec });
+            setAuthenticatedUi(false);
+          } else if (res.status === 401) {
+            codeInput.value = "";
+            codeInput.focus();
+            authFeedback.textContent = t("authInvalidMsg", { rem: res.data.attempts_remaining });
+            setAuthenticatedUi(false);
+          } else {
+            codeInput.value = "";
+            authFeedback.textContent = t("authErrMsg", { err: res.data.error || res.status });
+          }
+        } catch (err) {
+          authFeedback.textContent = t("connErrMsg", { msg: err.message });
+        } finally {
+          authSubmitting = false;
+        }
+      }
+
+      btnAuth.addEventListener("click", submitAuth);
+      codeInput.addEventListener("input", () => {
+        const cleaned = codeInput.value.replace(/\D/g, "").slice(0, 2);
+        if (codeInput.value !== cleaned) codeInput.value = cleaned;
+        if (cleaned.length === 2) {
+          submitAuth();
+        }
+      });
+      codeInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitAuth();
+        }
+      });
+
+      btnLogout.addEventListener("click", () => {
+        setSavedToken("");
+        authFeedback.textContent = t("sessionCleared");
+        setAuthenticatedUi(false);
+      });
+
+      btnUpload.addEventListener("click", async () => {
+        if (!state.lastPorbBuffer) return;
+        btnUpload.disabled = true;
+        setUploadBanner("", t("uploadingMsg"), false);
+        try {
+          const res = await apiUploadPorb(state.lastPorbBuffer);
+          if (res.status === 201) {
+            setUploadBanner("ok", t("uploadedMsg", { id: res.data.id, bytes: res.data.jpeg_bytes }), true);
+            await refreshGallery();
+          } else if (res.status === 401) {
+            setSavedToken("");
+            setAuthenticatedUi(false);
+            setUploadBanner("err", t("upload401"), false);
+          } else {
+            setUploadBanner("err", t("uploadFail", { status: res.status, detail: JSON.stringify(res.data) }), false);
+          }
+        } catch (err) {
+          setUploadBanner("err", t("uploadErr", { msg: err.message }), false);
+        } finally {
+          updateUploadButtonState();
+        }
+      });
+
+      btnRefreshGallery.addEventListener("click", refreshGallery);
+
+      btnStopTransfer.addEventListener("click", async () => {
+        try {
+          const res = await apiStopTransfer();
+          if (res.status === 200) {
+            setSavedToken("");
+            setAuthenticatedUi(false);
+            authFeedback.textContent = t("stopRequested");
+          }
+        } catch (err) {
+          authFeedback.textContent = t("connErrMsg", { msg: err.message });
+        }
+      });
+
+      // ---------- Init ----------
+      state.token = getSavedToken();
+      applyLanguage(state.lang);
+      syncStatusAndGallery();
+    })();
+  </script>
+</body>
+</html>

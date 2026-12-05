@@ -1,0 +1,10 @@
+version: "1.0.0"
+dependencies:
+  brookesia_core:
+    public: true
+  espressif/esp_new_jpeg:
+    version: "^1.0.0"
+  espressif/cjson:
+    version: "^1.7.19"
+  joltwallet/littlefs:
+    version: "^1.14.0"

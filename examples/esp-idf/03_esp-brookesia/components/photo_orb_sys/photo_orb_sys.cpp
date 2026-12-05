@@ -1,0 +1,513 @@
+#include "photo_orb_sys.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "bsp/esp-bsp.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "systems/phone/assets/esp_brookesia_phone_assets.h"
+#include "systems/phone/stylesheets/esp_brookesia_phone_stylesheets.hpp"
+
+namespace photo_orb_sys {
+
+bool initAxp2101Monitor(void);
+BatteryInfo pollAxp2101Battery(void);
+
+namespace {
+
+constexpr const char *TAG = "PhotoOrbSys";
+constexpr const char *NVS_NAMESPACE = "sys_cfg";
+constexpr const char *NVS_KEY_BRIGHTNESS = "bright";
+constexpr const char *NVS_KEY_CLOCK_24H = "clk24h";
+constexpr const char *NVS_KEY_SLEEP_SEC = "sleep_s";
+
+using namespace esp_brookesia::gui;
+using namespace esp_brookesia::systems::phone;
+
+Stylesheet buildRoundStylesheet(void)
+{
+    Stylesheet sheet = ESP_BROOKESIA_PHONE_DEFAULT_DARK_STYLESHEET();
+
+    sheet.core.name = "PhotoOrb Round 466x466";
+    sheet.core.screen_size = StyleSize::RECT(466, 466);
+    sheet.core.display.background.color = StyleColor::COLOR(0x000000);
+
+    // Top-center single-cluster StatusBar sized to stay well inside 466x466 circular bezel
+    sheet.display.status_bar.visual_mode = StatusBar::VisualMode::SHOW_FIXED;
+    StatusBar::Data &sb = sheet.display.status_bar.data;
+    sb.main.size = StyleSize::RECT_W_PERCENT(100, 64);
+    sb.main.background_color = StyleColor::COLOR(0x000000); // Pure AMOLED black
+    sb.main.text_font = StyleFont::SIZE(16);
+    sb.main.text_color = StyleColor::COLOR(0xFFFFFF);
+
+    sb.area.num = 1;
+    sb.area.data[0] = {
+        .size = StyleSize::RECT_PERCENT(100, 100),
+        .layout_column_align = StatusBar::AreaAlign::CENTER,
+        .layout_column_start_offset = 0,
+        .layout_column_pad = 6,
+    };
+
+    sb.icon_common_size = StyleSize::SQUARE(20);
+    sb.battery.area_index = 0;
+    sb.battery.icon_data = {
+        .icon = {
+            .image_num = 5,
+            .images = {
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_battery_level1_20_20),
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_battery_level2_20_20),
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_battery_level3_20_20),
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_battery_level4_20_20),
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_battery_charge_20_20),
+            },
+        },
+    };
+    sb.wifi.area_index = 0;
+    sb.wifi.icon_data = {
+        .icon = {
+            .image_num = 4,
+            .images = {
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_wifi_close_20_20),
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_wifi_level1_20_20),
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_wifi_level2_20_20),
+                StyleImage::IMAGE_RECOLOR_WHITE(&esp_brookesia_image_small_status_bar_wifi_level3_20_20),
+            },
+        },
+    };
+    sb.clock.area_index = 0;
+
+    sb.flags.enable_main_size_min = 0;
+    sb.flags.enable_main_size_max = 0;
+    sb.flags.enable_battery_icon = 1;
+    sb.flags.enable_battery_icon_common_size = 1;
+    sb.flags.enable_battery_label = 1;
+    sb.flags.enable_wifi_icon = 1;
+    sb.flags.enable_wifi_icon_common_size = 1;
+    sb.flags.enable_clock = 1;
+
+    // AppLauncher tuned for 2 icons (PhotoOrb & Setting) inside circular safe area
+    AppLauncherData &al = sheet.display.app_launcher.data;
+    al.table.default_num = 1;
+    al.table.size = StyleSize::RECT(340, 260);
+    al.indicator.main_size = StyleSize::RECT_W_PERCENT(100, 36);
+    al.indicator.main_layout_bottom_offset = 24;
+    al.icon.main.size = StyleSize::SQUARE(150);
+    al.icon.main.layout_row_pad = 10;
+    al.icon.image.default_size = StyleSize::SQUARE(98);
+    al.icon.image.press_size = StyleSize::SQUARE(88);
+    al.icon.label.text_font = StyleFont::SIZE(16);
+
+    return sheet;
+}
+
+const Stylesheet s_round_stylesheet = buildRoundStylesheet();
+
+SemaphoreHandle_t s_mutex = nullptr;
+Phone *s_phone = nullptr;
+int s_brightness = 100;
+int s_applied_brightness = -1;
+uint16_t s_sleep_sec = 180;
+bool s_low_batt_dim = false;
+bool s_clock_24h = true;
+lv_obj_t *s_wake_shield = nullptr;
+BatteryInfo s_battery = {
+    .valid = false,
+    .present = false,
+    .charging = false,
+    .vbus_in = false,
+    .percent = 100,
+    .voltage_mv = 0,
+    .status_text = "Unavailable",
+};
+StatusBar::WifiState s_wifi_state = StatusBar::WifiState::DISCONNECTED;
+char s_wifi_desc[64] = "Off (Idle)";
+StorageStatsProvider s_storage_provider = nullptr;
+bool s_nvs_inited = false;
+bool s_services_started = false;
+
+void ensureMutex(void)
+{
+    if (!s_mutex) {
+        s_mutex = xSemaphoreCreateMutex();
+    }
+}
+
+void loadNvsSettings(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    uint8_t br = 100;
+    if (nvs_get_u8(h, NVS_KEY_BRIGHTNESS, &br) == ESP_OK) {
+        if (br < 10) br = 10;
+        if (br > 100) br = 100;
+        s_brightness = br;
+    }
+    uint8_t c24 = 1;
+    if (nvs_get_u8(h, NVS_KEY_CLOCK_24H, &c24) == ESP_OK) {
+        s_clock_24h = (c24 != 0);
+    }
+    uint16_t sl = 180;
+    if (nvs_get_u16(h, NVS_KEY_SLEEP_SEC, &sl) == ESP_OK) {
+        if (sl == 0 || sl == 60 || sl == 180 || sl == 600) {
+            s_sleep_sec = sl;
+        }
+    }
+    nvs_close(h);
+}
+
+void saveNvsU8(const char *key, uint8_t val)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_u8(h, key, val);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+void saveNvsU16(const char *key, uint16_t val)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_u16(h, key, val);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+void onPowerSaveTimer(lv_timer_t *t)
+{
+    (void)t;
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const int br = s_brightness;
+    const uint16_t sleep_sec = s_sleep_sec;
+    const StatusBar::WifiState wifi = s_wifi_state;
+    const BatteryInfo batt = s_battery;
+    const bool low_batt = batt.valid && batt.present && !batt.charging && !batt.vbus_in && batt.percent <= 15;
+    s_low_batt_dim = low_batt;
+    xSemaphoreGive(s_mutex);
+
+    const int base_br = low_batt ? std::min(br, 25) : br;
+    int target_br = base_br;
+    bool want_shield = false;
+
+    if (wifi == StatusBar::WifiState::DISCONNECTED && sleep_sec > 0) {
+        const uint32_t idle_ms = lv_display_get_inactive_time(nullptr);
+        const uint32_t sleep_ms = static_cast<uint32_t>(sleep_sec) * 1000U;
+        const uint32_t dim_ms = (sleep_ms > 20000U) ? (sleep_ms - 20000U) : (sleep_ms / 2U);
+        if (idle_ms >= sleep_ms) {
+            target_br = 0;
+            want_shield = true;
+        } else if (idle_ms >= dim_ms) {
+            target_br = std::min(base_br, 15);
+        }
+    }
+
+    if (s_wake_shield) {
+        const bool is_hidden = lv_obj_has_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
+        if (want_shield && is_hidden) {
+            lv_obj_clear_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_wake_shield);
+        } else if (!want_shield && !is_hidden) {
+            lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    if (target_br != s_applied_brightness) {
+        s_applied_brightness = target_br;
+        bsp_display_brightness_set(target_br);
+    }
+}
+
+void asyncApplyStatusBar(void *arg)
+{
+    (void)arg;
+    if (!s_phone || !s_phone->getDisplay().getStatusBar()) {
+        return;
+    }
+    StatusBar *sb = s_phone->getDisplay().getStatusBar();
+
+    BatteryInfo batt;
+    StatusBar::WifiState wifi;
+    bool c24;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    batt = s_battery;
+    wifi = s_wifi_state;
+    c24 = s_clock_24h;
+    xSemaphoreGive(s_mutex);
+
+    sb->setClockFormat(c24 ? StatusBar::ClockFormat::FORMAT_24H : StatusBar::ClockFormat::FORMAT_12H);
+    sb->setWifiIconState(wifi);
+    if (batt.valid) {
+        sb->setBatteryPercent(batt.charging, batt.percent);
+    }
+}
+
+void batteryMonitorTask(void *arg)
+{
+    (void)arg;
+    initAxp2101Monitor();
+
+    while (true) {
+        BatteryInfo polled = pollAxp2101Battery();
+        ensureMutex();
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        s_battery = polled;
+        xSemaphoreGive(s_mutex);
+
+        lv_async_call(asyncApplyStatusBar, nullptr);
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
+} // namespace
+
+void initNvsOnce(void)
+{
+    if (s_nvs_inited) {
+        return;
+    }
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "nvs_flash_init failed: %s", esp_err_to_name(ret));
+        return;
+    }
+    s_nvs_inited = true;
+}
+
+void configureInternalDmaDrawBuffers(lv_display_t *disp)
+{
+    if (!disp) {
+        return;
+    }
+    // CO5300 rounder aligns heights to multiples of 2 px; 24 lines * 466 * 2B = 22,368 B (64B aligned -> 22,400 B).
+    // Placing both draw buffers in internal DMA SRAM eliminates per-flush spi_master bounce allocations
+    // that fail with ESP_ERR_NO_MEM when Wi-Fi SoftAP fragments internal RAM.
+    constexpr size_t kRawBytes = 466 * 24 * sizeof(uint16_t);
+    constexpr size_t kAlignedBytes = (kRawBytes + 63) & ~static_cast<size_t>(63);
+    void *buf1 = heap_caps_aligned_alloc(64, kAlignedBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    void *buf2 = heap_caps_aligned_alloc(64, kAlignedBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!buf1 || !buf2) {
+        ESP_LOGW(TAG, "Internal DMA draw buffer alloc failed (%p, %p); keeping BSP default", buf1, buf2);
+        if (buf1) {
+            heap_caps_free(buf1);
+        }
+        if (buf2) {
+            heap_caps_free(buf2);
+        }
+        return;
+    }
+    lv_display_set_buffers(disp, buf1, buf2, kRawBytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    ESP_LOGI(TAG, "LVGL internal DMA draw buffers configured: 2 x %u B (24 lines)", static_cast<unsigned>(kAlignedBytes));
+}
+
+bool applyRoundStylesheet(Phone &phone)
+{
+    initNvsOnce();
+    ensureMutex();
+    loadNvsSettings();
+
+    if (!phone.addStylesheet(s_round_stylesheet)) {
+        ESP_LOGE(TAG, "Failed to add round stylesheet");
+        return false;
+    }
+    if (!phone.activateStylesheet(s_round_stylesheet)) {
+        ESP_LOGE(TAG, "Failed to activate round stylesheet");
+        return false;
+    }
+    return true;
+}
+
+void startSystemServices(Phone &phone)
+{
+    if (s_services_started) {
+        return;
+    }
+    s_services_started = true;
+    ensureMutex();
+    s_phone = &phone;
+
+    // Apply persisted brightness and clock format immediately (caller holds LVGL lock)
+    s_applied_brightness = s_brightness;
+    bsp_display_brightness_set(s_brightness);
+    if (StatusBar *sb = phone.getDisplay().getStatusBar()) {
+        sb->setClockFormat(s_clock_24h ? StatusBar::ClockFormat::FORMAT_24H : StatusBar::ClockFormat::FORMAT_12H);
+        sb->setWifiIconState(s_wifi_state);
+    }
+
+    if (!s_wake_shield) {
+        s_wake_shield = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(s_wake_shield, 466, 466);
+        lv_obj_set_pos(s_wake_shield, 0, 0);
+        lv_obj_set_style_bg_opa(s_wake_shield, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(s_wake_shield, 0, 0);
+        lv_obj_set_style_pad_all(s_wake_shield, 0, 0);
+        lv_obj_clear_flag(s_wake_shield, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_add_event_cb(s_wake_shield, [](lv_event_t *e) {
+            (void)e;
+            lv_display_trigger_activity(nullptr);
+            const int br = isLowBatteryDimActive() ? std::min(getBrightness(), 25) : getBrightness();
+            s_applied_brightness = br;
+            bsp_display_brightness_set(br);
+        }, LV_EVENT_PRESSED, nullptr);
+
+        lv_obj_add_event_cb(s_wake_shield, [](lv_event_t *e) {
+            (void)e;
+            lv_display_trigger_activity(nullptr);
+            if (s_wake_shield) {
+                lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
+            }
+        }, LV_EVENT_RELEASED, nullptr);
+    }
+
+    lv_timer_create(onPowerSaveTimer, 500, nullptr);
+    xTaskCreate(batteryMonitorTask, "orb_batt_mon", 3072, nullptr, 2, nullptr);
+}
+
+int getBrightness(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    int val = s_brightness;
+    xSemaphoreGive(s_mutex);
+    return val;
+}
+
+void setBrightness(int percent)
+{
+    if (percent < 10) percent = 10;
+    if (percent > 100) percent = 100;
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_brightness = percent;
+    xSemaphoreGive(s_mutex);
+
+    s_applied_brightness = percent;
+    bsp_display_brightness_set(percent);
+    saveNvsU8(NVS_KEY_BRIGHTNESS, static_cast<uint8_t>(percent));
+}
+
+uint16_t getScreenSleepSec(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    uint16_t val = s_sleep_sec;
+    xSemaphoreGive(s_mutex);
+    return val;
+}
+
+void setScreenSleepSec(uint16_t sec)
+{
+    if (sec != 0 && sec != 60 && sec != 180 && sec != 600) {
+        sec = 180;
+    }
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_sleep_sec = sec;
+    xSemaphoreGive(s_mutex);
+
+    saveNvsU16(NVS_KEY_SLEEP_SEC, sec);
+}
+
+bool isClock24h(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool val = s_clock_24h;
+    xSemaphoreGive(s_mutex);
+    return val;
+}
+
+void setClock24h(bool use_24h)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_clock_24h = use_24h;
+    xSemaphoreGive(s_mutex);
+
+    saveNvsU8(NVS_KEY_CLOCK_24H, use_24h ? 1 : 0);
+    lv_async_call(asyncApplyStatusBar, nullptr);
+}
+
+BatteryInfo getBatteryInfo(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    BatteryInfo copy = s_battery;
+    xSemaphoreGive(s_mutex);
+    return copy;
+}
+
+bool isLowBatteryDimActive(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool active = s_low_batt_dim;
+    xSemaphoreGive(s_mutex);
+    return active;
+}
+
+void setWifiStatus(StatusBar::WifiState state, const char *desc)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_wifi_state = state;
+    if (desc) {
+        std::snprintf(s_wifi_desc, sizeof(s_wifi_desc), "%s", desc);
+    }
+    xSemaphoreGive(s_mutex);
+
+    lv_async_call(asyncApplyStatusBar, nullptr);
+}
+
+void getWifiDescription(char *buf, size_t buf_size)
+{
+    if (!buf || buf_size == 0) {
+        return;
+    }
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    std::snprintf(buf, buf_size, "%s", s_wifi_desc);
+    xSemaphoreGive(s_mutex);
+}
+
+void registerStorageStatsProvider(StorageStatsProvider provider)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_storage_provider = provider;
+    xSemaphoreGive(s_mutex);
+}
+
+StorageStats getStorageStats(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    StorageStatsProvider fn = s_storage_provider;
+    xSemaphoreGive(s_mutex);
+
+    if (fn) {
+        return fn();
+    }
+    return StorageStats{false, 0, 0, 0};
+}
+
+} // namespace photo_orb_sys

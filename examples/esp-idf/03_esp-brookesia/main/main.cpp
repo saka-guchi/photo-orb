@@ -7,6 +7,7 @@
 #include "bsp/esp-bsp.h"
 #include "esp_brookesia.hpp"
 #include "boost/thread.hpp"
+#include "photo_orb_sys.hpp"
 #ifdef ESP_UTILS_LOG_TAG
 #   undef ESP_UTILS_LOG_TAG
 #endif
@@ -39,9 +40,8 @@ extern "C" void app_main(void)
     display_config.touch_flags.mirror_x = 1;
     display_config.touch_flags.mirror_y = 1;
 
-    ESP_UTILS_CHECK_NULL_EXIT(
-        bsp_display_start_with_config(&display_config), "Start display failed"
-    );
+    lv_display_t *disp = bsp_display_start_with_config(&display_config);
+    ESP_UTILS_CHECK_NULL_EXIT(disp, "Start display failed");
     ESP_UTILS_CHECK_ERROR_EXIT(bsp_display_backlight_on(), "Turn on display backlight failed");
 
     /* Configure GUI lock */
@@ -63,6 +63,12 @@ extern "C" void app_main(void)
         // When operating on non-GUI tasks, should acquire a lock before operating on LVGL
         LvLockGuard gui_guard;
 
+        /* Switch LVGL draw buffers to internal DMA SRAM before Wi-Fi starts */
+        photo_orb_sys::configureInternalDmaDrawBuffers(disp);
+
+        /* Apply 466x466 round stylesheet before beginning phone */
+        ESP_UTILS_CHECK_FALSE_EXIT(photo_orb_sys::applyRoundStylesheet(*phone), "Apply round stylesheet failed");
+
         /* Begin the phone */
         ESP_UTILS_CHECK_FALSE_EXIT(phone->begin(), "Begin failed");
         // assert(phone->getDisplay().showContainerBorder() && "Show container border failed");
@@ -71,6 +77,9 @@ extern "C" void app_main(void)
         std::vector<systems::base::Manager::RegistryAppInfo> inited_apps;
         ESP_UTILS_CHECK_FALSE_EXIT(phone->initAppFromRegistry(inited_apps), "Init app registry failed");
         ESP_UTILS_CHECK_FALSE_EXIT(phone->installAppFromRegistry(inited_apps), "Install app registry failed");
+
+        /* Start AXP2101 battery & status bar monitor and restore saved brightness/clock format */
+        photo_orb_sys::startSystemServices(*phone);
 
         /* Create a timer to update the clock */
         lv_timer_create([](lv_timer_t *t) {
