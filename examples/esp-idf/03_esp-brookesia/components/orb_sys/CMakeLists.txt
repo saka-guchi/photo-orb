@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS
+        "orb_sys.cpp"
+        "axp2101_monitor.cpp"
+        "assets/orb_font_hero_68.c"
+        "assets/orb_font_icons_22.c"
+        "assets/orb_font_icons_16.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        brookesia_core
+        waveshare__esp32_s3_touch_amoled_1_75c
+        driver
+        nvs_flash
+        esp_timer
+)
+
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-missing-field-initializers)

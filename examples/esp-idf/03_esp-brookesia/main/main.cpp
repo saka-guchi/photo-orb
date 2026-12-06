@@ -7,7 +7,7 @@
 #include "bsp/esp-bsp.h"
 #include "esp_brookesia.hpp"
 #include "boost/thread.hpp"
-#include "photo_orb_sys.hpp"
+#include "orb_sys.hpp"
 #ifdef ESP_UTILS_LOG_TAG
 #   undef ESP_UTILS_LOG_TAG
 #endif
@@ -64,10 +64,10 @@ extern "C" void app_main(void)
         LvLockGuard gui_guard;
 
         /* Switch LVGL draw buffers to internal DMA SRAM before Wi-Fi starts */
-        photo_orb_sys::configureInternalDmaDrawBuffers(disp);
+        orb_sys::configureInternalDmaDrawBuffers(disp);
 
         /* Apply 466x466 round stylesheet before beginning phone */
-        ESP_UTILS_CHECK_FALSE_EXIT(photo_orb_sys::applyRoundStylesheet(*phone), "Apply round stylesheet failed");
+        ESP_UTILS_CHECK_FALSE_EXIT(orb_sys::applyRoundStylesheet(*phone), "Apply round stylesheet failed");
 
         /* Begin the phone */
         ESP_UTILS_CHECK_FALSE_EXIT(phone->begin(), "Begin failed");
@@ -79,7 +79,7 @@ extern "C" void app_main(void)
         ESP_UTILS_CHECK_FALSE_EXIT(phone->installAppFromRegistry(inited_apps), "Install app registry failed");
 
         /* Start AXP2101 battery & status bar monitor and restore saved brightness/clock format */
-        photo_orb_sys::startSystemServices(*phone);
+        orb_sys::startSystemServices(*phone);
 
         /* Create a timer to update the clock */
         lv_timer_create([](lv_timer_t *t) {

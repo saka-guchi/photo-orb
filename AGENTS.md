@@ -6,9 +6,14 @@
 
 実装・設計変更時は必ず以下のドキュメントを正本として参照してください。
 
-- 機能仕様書: [docs/photo-orb/SPEC.md](docs/photo-orb/SPEC.md)
-- アーキテクチャ設計書: [docs/photo-orb/ARCHITECTURE.md](docs/photo-orb/ARCHITECTURE.md)
+- 共通 UI デザインシステム: [docs/system/DESIGN_SYSTEM.md](docs/system/DESIGN_SYSTEM.md)（全アプリ共通の円形幾何・色・フォント・StatusBar・省電力・LVGL 制約。新規アプリ追加時も必読）
+- システムアーキテクチャ設計書: [docs/system/ARCHITECTURE.md](docs/system/ARCHITECTURE.md)（メモリ・Flash・DMA・Brookesia 統合）
+- Settings アプリ UI 仕様書: [docs/apps/settings/UI.md](docs/apps/settings/UI.md)
+- Photo アプリ 機能仕様書: [docs/apps/photo/SPEC.md](docs/apps/photo/SPEC.md)（HTTP API・`PORB`・Web アップローダー）
+- Photo アプリ UI 仕様書: [docs/apps/photo/UI.md](docs/apps/photo/UI.md)（実機 LVGL 画面・状態遷移）
 - 実機レス検証ハーネス: [tools/uploader-mock/README.md](tools/uploader-mock/README.md)
+
+> UI 設計・改修時はワークスペーススキル `.agents/skills/orb-ui-design/SKILL.md`（Progressive Disclosure）も併用すること。
 
 ## 2. 編集許可範囲と Upstream マージ方針
 
@@ -16,7 +21,10 @@
 
 - **編集許可ディレクトリ / ファイル**:
   - `AGENTS.md`（本ファイル）
-  - `docs/photo-orb/`
+  - `photo-orb.code-workspace`（VS Code マルチ・ルート・ワークスペース設定）
+  - `.agents/`（Antigravity ワークスペーススキル）
+  - `docs/system/`
+  - `docs/apps/`
   - `tools/`
   - `examples/esp-idf/03_esp-brookesia/`
 - **編集禁止領域（原則として一切触らない）**:
@@ -27,10 +35,10 @@
   - `components/brookesia_core/`・`main/CMakeLists.txt`・`main/idf_component.yml` は **変更しない**。
   - 不要なサンプルアプリ（`components/brookesia_app_squareline_demo/`）はディレクトリごと削除し、`examples/esp-idf/03_esp-brookesia/CMakeLists.txt` は無改変（`EXCLUDE_COMPONENTS` なし）に戻すことでビルドおよびランチャーから除外する。
   - 新規機能は独立コンポーネントとして `examples/esp-idf/03_esp-brookesia/components/` 配下に隔離し、アプリは `ESP_UTILS_REGISTER_PLUGIN_WITH_CONSTRUCTOR` + `WHOLE_ARCHIVE` により `initAppFromRegistry()` へ自動登録させる:
-    - `components/brookesia_app_photo_orb/`: PhotoOrb 本体（閲覧・転送・LittleFS・JPEG デコード）
+    - `components/brookesia_app_photo/`: Photo アプリ本体（閲覧・転送・LittleFS・JPEG デコード）
     - `components/brookesia_app_settings/`: 466×466 円形最適化 Setting アプリ（v1 軽量実用セット）
-    - `components/photo_orb_sys/`: 466×466 円形専用 Stylesheet・AXP2101 バッテリー監視・Wi-Fi/時計ステータスバー更新の共通サービス
-  - 依存コンポーネント追加（例: `joltwallet/littlefs`）も `components/brookesia_app_photo_orb/idf_component.yml` 内に閉じる。
+    - `components/orb_sys/`: 466×466 円形専用 Stylesheet・AXP2101 バッテリー監視・Wi-Fi/時計ステータスバー更新の共通サービス
+  - 依存コンポーネント追加（例: `joltwallet/littlefs`）も `components/brookesia_app_photo/idf_component.yml` 内に閉じる。
   - 既存ファイルの変更は原則として `partitions.csv`・`sdkconfig.defaults`・`main/main.cpp`（円形 Stylesheet 適用とシステムステータス更新開始の最小フックのみ）に留める。
 
 ## 3. ビルド検証とフラッシュ制約
@@ -90,3 +98,14 @@
   - **純黒モノトーン円形 UI 刷新**: ランチャー/ステータスバー・`PhotoOrbUi`・`SettingsApp` をすべて純黒（`#000000` / `#121214` / `#1E1E22` / `#27272A` / `#E4E4E7` / 控えめ赤 `#2A1416`）ベースへ統一し、`_overlay_card` や `_transfer_box` 内カードの青い矩形枠線を廃止。`_del_backdrop` 全画面化、`setTransferQrMode()` での URL/状態/容量ラベル排他表示＋`lv_obj_invalidate(_screen)` により QR 切替時の重なりを解消した（ビルド `esp-brookesia.bin`: `0x32c280` / 3,326,592 B、空き 47%）。
 - **2026-12-06 — `brookesia_app_squareline_demo` の削除と `CMakeLists.txt` 原状回復**:
   - ユーザー要望に基づき `examples/esp-idf/03_esp-brookesia/components/brookesia_app_squareline_demo/` を削除し、`examples/esp-idf/03_esp-brookesia/CMakeLists.txt` の `set(EXCLUDE_COMPONENTS brookesia_app_squareline_demo)` も削除して upstream ボイラープレートへ戻した。将来の Waveshare upstream マージ時に `brookesia_app_squareline_demo/` 配下で delete/modify コンフリクトが出た場合は「削除維持（`git rm`）」で解決する。
+- **2026-12-06 — マルチアプリ前提のドキュメント再構成（`docs/system/` + `docs/apps/`）と UI 仕様書整備**:
+  - 今後の猫アプリ等を含む複数アプリ拡張に備え、正本ドキュメントを端末共通（`docs/system/DESIGN_SYSTEM.md`, `ARCHITECTURE.md`）とアプリ別（`docs/apps/settings/UI.md`, `docs/apps/photo/{SPEC,UI}.md`）へ分離した。アプリ名は目標名称 **`Photo`** に統一し、Antigravity 向け段階的開示フックとして `.agents/skills/orb-ui-design/SKILL.md` を追加、`AGENTS.md` は 24 KB ルール上限に収まるインデックス役割へ整理した。
+- **2026-12-06 — コンポーネントリネーム（`orb_sys` / `brookesia_app_photo`）と `"Photo"` 表記統一**:
+  - `components/photo_orb_sys/` → `components/orb_sys/`（`orb_sys.hpp/.cpp`, `namespace orb_sys`）、`components/brookesia_app_photo_orb/` → `components/brookesia_app_photo/`（`PhotoApp` / `PhotoUi`, `namespace photo_app`, `icon_photo_112_112`, ランチャー/空き画面 `"Photo"`, `Settings` 側 `"Orb v1.0"` / `"Open Photo to mount"`）へ改名した。NVS 名前空間（`"sys_cfg"` / `"photo_orb"`）、SoftAP SSID（`PhotoOrb-XXXX`）、`/api/status` `"device": "PhotoOrb"`、`PORB` フレームは既存互換のため維持。ESP-IDF v5.5.6 クリーンビルド成功（`esp-brookesia.bin`: `3,326,528 B` / `0x32c240`、空き 47%）。
+- **2026-12-06 — v2 統合 UI デザインシステム仕様書（Sky Blue・無枠・単一ビュー排他）への刷新**:
+  - `DESIGN_SYSTEM.md`・`docs/apps/photo/{UI,SPEC}.md`・`docs/apps/settings/UI.md`・`.agents/skills/orb-ui-design/SKILL.md` を v2 統合 UI 仕様へ刷新した（`#000000` / `#18181B` / `#27272A` / `#0EA5E9`・`#38BDF8`、`border_width = 0`、`>= 46×46 px`・`gap >= 14 px`、Lucide モノクロアイコン主体、4 段階タイポグラフィ、`show_view()` 単一ビュー排他管理）。日本語フォント容量見積り（JIS 第1水準サブセット `0.8〜1.5 MB` で残り Flash `2.83 MB` を圧迫）に基づき実機は **ASCII（英語）固定**・`Language` タイル非搭載を確定し、軽量カスタムフォントは Lucide アイコン群（`~3–5 KB`）と Hero `68 px` 数字（`~6–8 KB`）に限定した。Photo に `Delete All`（確認必須）と外周進捗リング・並列 QR+Code 転送（`368 px`）を追加し、Settings は 2 列グリッド（`304 px`, `145×104 px`, `Wi-Fi` タイル維持）＋ `draft` 保持モーダル（`x`/`check` `48×48 px`）構成へ更新した。
+- **2026-12-06 — v2 統合 UI 実機実装（カスタムフォント・`PhotoUi`・`SettingsApp`）とビルド検証**:
+  - `tools/gen_orb_fonts.py` を追加し、LVGL 9 4-bpp フォント `orb_font_hero_68.c`（キャップハイト約 62–64px の等幅数字、約 26 KB）と Lucide 準拠モノクロアイコンフォント `orb_font_icons_{16,22}.c`（20 種、計約 7.4 KB）を `components/orb_sys/assets/` へ生成し、`orb_ui_theme.hpp` に共有トークン・無枠ヘルパー・静的グラデーション初期化を集約した。`orb_sys` に `previewBrightness()` / `clearBrightnessPreview()` を追加し、`PhotoStore::deleteAllPhotos()`、`PhotoUi`（`showView()` 単一排他、100ms 周期 `lv_arc` 進捗リング、3 行 Exif、3 ボタン下部ドック、Photo 設定メニュー、削除確認 2 種、赤道帯 368px 並列 QR+Code 転送）、`SettingsApp`（2 列 6 タイル、`LV_DIR_VER` スクロール、`draft` モーダル + `x`/`check`）を実装した。ESP-IDF v5.5.6 ビルド成功（`esp-brookesia.bin`: `3,373,328 B` / `0x337910`、空き 46%、全シンボルリンク確認済み）。なお LVGL 9 の縦スクロール定数は `LV_SCROLL_DIR_VER` ではなく `LV_DIR_VER` であり、`lv_obj_set_style_bg_grad()` へ渡す `lv_grad_dsc_t` は必ず `static` 寿命にすること。
+- **2026-12-06 — Add Photos 起動時の内部 SRAM 不足対策とスライドショー外周円 360° 完結**:
+  - **内部 SRAM 最適化 (`sdkconfig.defaults`)**: Brookesia + LVGL 9 オブジェクト（154px QR キャンバス等）と `44.8 KB` 内部 DMA 描画バッファ共存時に SoftAP + HTTPD 起動で内部 SRAM が枯渇し、`startTransferMode()` の失敗時フォールバックで設定画面へ戻される事象に対し、`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512`、`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768`、`CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1`、`CONFIG_ESP_WIFI_STATIC_{RX,TX}_BUFFER_NUM=8`、`CONFIG_ESP_WIFI_RX_BA_WIN=6`、WPA3 SAE 無効化を設定。あわせて `TransferServer::start()` にヒープ計測と `_last_error` を追加し、`PhotoUi::startTransferMode()` 失敗時は無言で画面を閉じず `VIEW_TRANSFER` 上にエラー表示して `Back` 復帰可能とした（`esp-brookesia.bin`: `0x32f6d0` / 3,339,984 B、空き 47%）。
+  - **スライドショー外周円の完結**: `onSlideshowTimer` を `50 ms` 周期＋実経過時間ベース（`lv_tick_elaps`、オーバーレイ開閉時の一時停止引継ぎ対応）へ改め、満了時に `lv_arc_set_value(_slide_arc, 1000)`（360°完全閉円）を `120 ms`（`SLIDE_COMPLETE_HOLD_MS`）保持・フラッシュしてから次写真へ遷移する 2 段階制御により 12 時手前の欠けを解消した。

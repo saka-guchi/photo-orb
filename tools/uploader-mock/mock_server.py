@@ -2,7 +2,7 @@
 """PhotoOrb HTTP & Storage Mock Server (Python stdlib only).
 
 Implements the exact HTTP API, 2-digit code auth + lockout, and PORB binary
-frame validation defined in docs/photo-orb/SPEC.md for device-less testing.
+frame validation defined in docs/apps/photo/SPEC.md for device-less testing.
 """
 
 from __future__ import annotations

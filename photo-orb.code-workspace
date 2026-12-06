@@ -1,0 +1,15 @@
+{
+  "folders": [
+    {
+      "name": "Firmware (03_esp-brookesia)",
+      "path": "examples/esp-idf/03_esp-brookesia"
+    },
+    {
+      "name": "Repo Root (docs / tools / AGENTS)",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "idf.enableStatusBarIcons": true
+  }
+}

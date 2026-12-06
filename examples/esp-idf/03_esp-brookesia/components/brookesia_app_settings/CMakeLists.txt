@@ -6,7 +6,7 @@ idf_component_register(
         "."
     REQUIRES
         brookesia_core
-        photo_orb_sys
+        orb_sys
     WHOLE_ARCHIVE
 )
 

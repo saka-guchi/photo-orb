@@ -1,0 +1,1249 @@
+#include "ui/photo_ui.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include "esp_log.h"
+#include "orb_ui_theme.hpp"
+
+namespace photo_app {
+
+namespace {
+
+constexpr const char *TAG = "PhotoUI";
+constexpr uint32_t OVERLAY_AUTO_HIDE_MS = 8000;
+constexpr uint32_t SLIDE_ARC_TICK_MS = 50;
+constexpr uint32_t SLIDE_COMPLETE_HOLD_MS = 120;
+constexpr uint16_t kIntervalOpts[4] = {5, 10, 30, 60};
+constexpr const char *kIntervalLabels[4] = {"5s", "10s", "30s", "60s"};
+
+lv_obj_t *createFullscreenRoot(lv_obj_t *parent, uint32_t bg_hex, lv_opa_t opa)
+{
+    lv_obj_t *root = lv_obj_create(parent);
+    lv_obj_set_size(root, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
+    lv_obj_set_pos(root, 0, 0);
+    orb_ui::styleFlatContainer(root, bg_hex, opa, 0, 0);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
+    return root;
+}
+
+} // namespace
+
+PhotoUi::~PhotoUi(void)
+{
+    destroy();
+}
+
+bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
+{
+    _screen = screen;
+    _on_exit = on_exit;
+    _exit_ctx = exit_ctx;
+    _paused = false;
+
+    if (!_decoder.allocBuffers()) {
+        ESP_LOGE(TAG, "Failed to allocate PSRAM decoder buffers");
+        return false;
+    }
+
+    PhotoStore::instance().mount();
+    _prefs = PhotoStore::instance().loadPrefs();
+
+    lv_obj_set_size(_screen, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
+    orb_ui::styleFlatContainer(_screen, orb_ui::COL_BG, LV_OPA_COVER, 0, 0);
+
+    // =========================================================================
+    // 1. VIEW_PHOTO (Image + Corrupt fallback + Outer Arc + Touch + Overlay)
+    // =========================================================================
+    _view_photo = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_COVER);
+    lv_obj_clear_flag(_view_photo, LV_OBJ_FLAG_CLICKABLE);
+
+    _img_obj = lv_image_create(_view_photo);
+    lv_obj_set_size(_img_obj, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
+    lv_obj_set_pos(_img_obj, 0, 0);
+    lv_obj_add_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
+
+    _corrupt_box = lv_obj_create(_view_photo);
+    lv_obj_set_size(_corrupt_box, 280, 110);
+    lv_obj_center(_corrupt_box);
+    orb_ui::styleFlatContainer(_corrupt_box, orb_ui::COL_SURFACE, LV_OPA_COVER, 22, 16);
+    lv_obj_set_flex_flow(_corrupt_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(_corrupt_box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(_corrupt_box, 6, 0);
+    lv_obj_add_flag(_corrupt_box, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *c_title = lv_label_create(_corrupt_box);
+    lv_label_set_text(c_title, "Corrupted Image");
+    lv_obj_set_style_text_color(c_title, lv_color_hex(orb_ui::COL_DANGER_TEXT), 0);
+    lv_obj_set_style_text_font(c_title, &lv_font_montserrat_18, 0);
+
+    _lbl_corrupt_id = lv_label_create(_corrupt_box);
+    lv_label_set_text(_lbl_corrupt_id, "");
+    lv_obj_set_style_text_color(_lbl_corrupt_id, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    lv_obj_set_style_text_font(_lbl_corrupt_id, &lv_font_montserrat_12, 0);
+
+    // Outer slideshow progress arc (r ~ 223px, width 5px)
+    _slide_arc = lv_arc_create(_view_photo);
+    lv_obj_set_size(_slide_arc, 452, 452);
+    lv_obj_center(_slide_arc);
+    lv_arc_set_bg_angles(_slide_arc, 0, 360);
+    lv_arc_set_rotation(_slide_arc, 270);
+    lv_arc_set_range(_slide_arc, 0, 1000);
+    lv_arc_set_value(_slide_arc, 0);
+    lv_obj_clear_flag(_slide_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(_slide_arc, 5, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(_slide_arc, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(_slide_arc, LV_OPA_10, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(_slide_arc, 5, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(_slide_arc, lv_color_hex(orb_ui::COL_ACCENT_TEXT), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(_slide_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(_slide_arc, true, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(_slide_arc, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(_slide_arc, 0, LV_PART_KNOB);
+    lv_obj_add_flag(_slide_arc, LV_OBJ_FLAG_HIDDEN);
+
+    // Fullscreen gesture layer
+    _touch_layer = lv_obj_create(_view_photo);
+    lv_obj_set_size(_touch_layer, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
+    lv_obj_set_pos(_touch_layer, 0, 0);
+    orb_ui::styleFlatContainer(_touch_layer, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_add_flag(_touch_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(_touch_layer, onTouchEvent, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(_touch_layer, onTouchEvent, LV_EVENT_RELEASED, this);
+
+    // Tap overlay inside VIEW_PHOTO
+    _photo_overlay = lv_obj_create(_view_photo);
+    lv_obj_set_size(_photo_overlay, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
+    lv_obj_set_pos(_photo_overlay, 0, 0);
+    orb_ui::styleFlatContainer(_photo_overlay, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_add_flag(_photo_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(_photo_overlay, [](lv_event_t *e) {
+        auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+        if (self && lv_event_get_target(e) == self->_photo_overlay) {
+            self->showOverlay(false);
+        }
+    }, LV_EVENT_CLICKED, this);
+
+    // Bottom dark gradient scrim for Exif + dock legibility
+    static lv_grad_dsc_t s_photo_scrim_grad;
+    orb_ui::initBottomScrimGrad(s_photo_scrim_grad, LV_OPA_90);
+    lv_obj_t *ov_scrim = lv_obj_create(_photo_overlay);
+    lv_obj_set_size(ov_scrim, orb_ui::SCREEN_SIZE, 250);
+    lv_obj_align(ov_scrim, LV_ALIGN_BOTTOM_MID, 0, 0);
+    orb_ui::styleFlatContainer(ov_scrim, orb_ui::COL_BG, LV_OPA_COVER, 0, 0);
+    lv_obj_set_style_bg_grad(ov_scrim, &s_photo_scrim_grad, 0);
+    lv_obj_clear_flag(ov_scrim, LV_OBJ_FLAG_CLICKABLE);
+
+    // Top count indicator pill (y = 28px)
+    lv_obj_t *page_pill = lv_obj_create(_photo_overlay);
+    lv_obj_set_size(page_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(page_pill, LV_ALIGN_TOP_MID, 0, 28);
+    orb_ui::styleFlatContainer(page_pill, orb_ui::COL_SURFACE, LV_OPA_80, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(page_pill, 14, 0);
+    lv_obj_set_style_pad_ver(page_pill, 5, 0);
+    lv_obj_clear_flag(page_pill, LV_OBJ_FLAG_CLICKABLE);
+
+    _lbl_page = lv_label_create(page_pill);
+    lv_label_set_text(_lbl_page, "01 / 01");
+    lv_obj_set_style_text_color(_lbl_page, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+    lv_obj_set_style_text_font(_lbl_page, &lv_font_montserrat_12, 0);
+
+    // Exif 3-line wide container (margin 48px -> w=370px, bottom=126px)
+    lv_obj_t *exif_col = lv_obj_create(_photo_overlay);
+    lv_obj_set_size(exif_col, 370, LV_SIZE_CONTENT);
+    lv_obj_align(exif_col, LV_ALIGN_BOTTOM_MID, 0, -126);
+    orb_ui::styleFlatContainer(exif_col, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_row(exif_col, 4, 0);
+    lv_obj_set_flex_flow(exif_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(exif_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(exif_col, LV_OBJ_FLAG_CLICKABLE);
+
+    _lbl_exif_cam = lv_label_create(exif_col);
+    lv_obj_set_width(_lbl_exif_cam, 370);
+    lv_obj_set_style_text_align(_lbl_exif_cam, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(_lbl_exif_cam, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+    lv_obj_set_style_text_font(_lbl_exif_cam, &lv_font_montserrat_18, 0);
+    lv_label_set_long_mode(_lbl_exif_cam, LV_LABEL_LONG_DOT);
+
+    _lbl_exif_spec = lv_label_create(exif_col);
+    lv_obj_set_width(_lbl_exif_spec, 370);
+    lv_obj_set_style_text_align(_lbl_exif_spec, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(_lbl_exif_spec, lv_color_hex(orb_ui::COL_TEXT_SPEC), 0);
+    lv_obj_set_style_text_font(_lbl_exif_spec, &lv_font_montserrat_12, 0);
+    lv_label_set_long_mode(_lbl_exif_spec, LV_LABEL_LONG_DOT);
+
+    _row_exif_meta = lv_obj_create(exif_col);
+    lv_obj_set_size(_row_exif_meta, 370, LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(_row_exif_meta, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(_row_exif_meta, 10, 0);
+    lv_obj_set_flex_flow(_row_exif_meta, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(_row_exif_meta, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(_row_exif_meta, LV_OBJ_FLAG_CLICKABLE);
+
+    _lbl_exif_date = lv_label_create(_row_exif_meta);
+    lv_obj_set_style_text_color(_lbl_exif_date, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    lv_obj_set_style_text_font(_lbl_exif_date, &lv_font_montserrat_12, 0);
+
+    _lbl_exif_memo = lv_label_create(_row_exif_meta);
+    lv_obj_set_style_max_width(_lbl_exif_memo, 220, 0);
+    lv_obj_set_style_text_color(_lbl_exif_memo, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+    lv_obj_set_style_text_font(_lbl_exif_memo, &lv_font_montserrat_12, 0);
+    lv_label_set_long_mode(_lbl_exif_memo, LV_LABEL_LONG_DOT);
+
+    _lbl_exif_none = lv_label_create(exif_col);
+    lv_label_set_text(_lbl_exif_none, "No Exif Data");
+    lv_obj_set_style_text_color(_lbl_exif_none, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    lv_obj_set_style_text_font(_lbl_exif_none, &lv_font_montserrat_12, 0);
+
+    // Bottom 3-button dock (bottom = 58px, 3 x 46x46px, gap = 18px)
+    lv_obj_t *dock = lv_obj_create(_photo_overlay);
+    lv_obj_set_size(dock, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(dock, LV_ALIGN_BOTTOM_MID, 0, -58);
+    orb_ui::styleFlatContainer(dock, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(dock, 18, 0);
+    lv_obj_set_flex_flow(dock, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(dock, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    _btn_play = orb_ui::makeCircleIconBtn(
+        dock, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_PLAY, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (!self) return;
+            self->_prefs.slideshow = !self->_prefs.slideshow;
+            PhotoStore::instance().savePrefs(self->_prefs);
+            self->updateSlideshowControls();
+            self->syncSlideshowTimer();
+            self->resetOverlayTimer();
+        }, this, &_lbl_play_icon);
+
+    orb_ui::makeCircleIconBtn(
+        dock, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_SETTINGS, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->showView(ViewId::PHOTO_SETTINGS);
+        }, this);
+
+    orb_ui::makeCircleIconBtn(
+        dock, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_HOME, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self && self->_on_exit) self->_on_exit(self->_exit_ctx);
+        }, this);
+
+    // First-time viewer hint pill (border_width = 0)
+    _hint_pill = lv_obj_create(_view_photo);
+    lv_obj_set_size(_hint_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(_hint_pill, LV_ALIGN_BOTTOM_MID, 0, -24);
+    orb_ui::styleFlatContainer(_hint_pill, orb_ui::COL_SURFACE, LV_OPA_90, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(_hint_pill, 14, 0);
+    lv_obj_set_style_pad_ver(_hint_pill, 6, 0);
+    lv_obj_clear_flag(_hint_pill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(_hint_pill, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *hint_lbl = lv_label_create(_hint_pill);
+    lv_label_set_text(hint_lbl, "Swipe: Next  |  Tap: Menu");
+    lv_obj_set_style_text_color(hint_lbl, lv_color_hex(orb_ui::COL_TEXT_SPEC), 0);
+    lv_obj_set_style_text_font(hint_lbl, &lv_font_montserrat_12, 0);
+
+    // =========================================================================
+    // 2. VIEW_PHOTO_SETTINGS (Central 312px column + bottom 46x46 arrow-left)
+    // =========================================================================
+    _view_settings = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_COVER);
+
+    lv_obj_t *set_col = lv_obj_create(_view_settings);
+    lv_obj_set_size(set_col, 312, LV_SIZE_CONTENT);
+    lv_obj_align(set_col, LV_ALIGN_CENTER, 0, -18);
+    orb_ui::styleFlatContainer(set_col, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_row(set_col, 14, 0);
+    lv_obj_set_flex_flow(set_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(set_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    // 2.1 Interval card (#18181B, r=22, border=0)
+    lv_obj_t *int_card = lv_obj_create(set_col);
+    lv_obj_set_size(int_card, 312, LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(int_card, orb_ui::COL_SURFACE, LV_OPA_COVER, 22, 14);
+    lv_obj_set_style_pad_row(int_card, 10, 0);
+    lv_obj_set_flex_flow(int_card, LV_FLEX_FLOW_COLUMN);
+
+    lv_obj_t *int_hdr = lv_obj_create(int_card);
+    lv_obj_set_size(int_hdr, LV_PCT(100), LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(int_hdr, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(int_hdr, 8, 0);
+    lv_obj_set_flex_flow(int_hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(int_hdr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *ic_timer = lv_label_create(int_hdr);
+    lv_label_set_text(ic_timer, ORB_ICON_TIMER);
+    lv_obj_set_style_text_font(ic_timer, &orb_font_icons_16, 0);
+    lv_obj_set_style_text_color(ic_timer, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+
+    lv_obj_t *lbl_int_hdr = lv_label_create(int_hdr);
+    lv_label_set_text(lbl_int_hdr, "Interval");
+    lv_obj_set_style_text_font(lbl_int_hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(lbl_int_hdr, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+
+    lv_obj_t *int_row = lv_obj_create(int_card);
+    lv_obj_set_size(int_row, LV_PCT(100), LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(int_row, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(int_row, 8, 0);
+    lv_obj_set_flex_flow(int_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(int_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    for (int i = 0; i < 4; ++i) {
+        _btn_intervals[i] = orb_ui::makeCapsuleBtn(
+            int_row, 65, 44, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+            nullptr, kIntervalLabels[i], &lv_font_montserrat_12, orb_ui::COL_TEXT_PRIMARY,
+            [](lv_event_t *e) {
+                auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+                lv_obj_t *btn = static_cast<lv_obj_t *>(lv_event_get_target(e));
+                if (!self) return;
+                const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
+                if (idx >= 0 && idx < 4) {
+                    self->_prefs.slide_sec = kIntervalOpts[idx];
+                    PhotoStore::instance().savePrefs(self->_prefs);
+                    self->_slide_elapsed_ms = 0;
+                    self->_slide_completing = false;
+                    self->_slide_start_tick = lv_tick_get();
+                    if (self->_slide_arc) {
+                        lv_arc_set_value(self->_slide_arc, 0);
+                    }
+                    self->updateSettingsIntervalButtons();
+                    self->syncSlideshowTimer();
+                }
+            }, this, &_lbl_intervals[i]);
+        lv_obj_set_style_pad_hor(_btn_intervals[i], 6, 0);
+        lv_obj_set_user_data(_btn_intervals[i], reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+    }
+
+    // 2.2 Add Photos wide primary button (312 x 48, #0EA5E9)
+    orb_ui::makeCapsuleBtn(
+        set_col, 312, 48, orb_ui::COL_ACCENT, orb_ui::COL_ACCENT_PRESSED,
+        ORB_ICON_IMAGE_PLUS, "Add Photos", &lv_font_montserrat_16, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->startTransferMode();
+        }, this);
+
+    // 2.3 Delete row (2 columns, gap = 12px, height = 46px, danger rose)
+    lv_obj_t *del_row = lv_obj_create(set_col);
+    lv_obj_set_size(del_row, 312, LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(del_row, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(del_row, 12, 0);
+    lv_obj_set_flex_flow(del_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(del_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    orb_ui::makeCapsuleBtn(
+        del_row, 150, 46, orb_ui::COL_DANGER_BG, orb_ui::COL_DANGER_PRESSED,
+        ORB_ICON_TRASH_2, "Delete Photo", &lv_font_montserrat_12, orb_ui::COL_DANGER_TEXT,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->showView(ViewId::CONFIRM_DELETE);
+        }, this);
+
+    orb_ui::makeCapsuleBtn(
+        del_row, 150, 46, orb_ui::COL_DANGER_BG, orb_ui::COL_DANGER_PRESSED,
+        ORB_ICON_FLAME, "Delete All", &lv_font_montserrat_12, orb_ui::COL_DANGER_TEXT,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->showView(ViewId::CONFIRM_DELETE_ALL);
+        }, this);
+
+    // 2.4 Bottom center circular arrow-left (46x46)
+    lv_obj_t *btn_set_back = orb_ui::makeCircleIconBtn(
+        _view_settings, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_ARROW_LEFT, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->showView(ViewId::PHOTO);
+        }, this);
+    lv_obj_align(btn_set_back, LV_ALIGN_BOTTOM_MID, 0, -34);
+
+    // =========================================================================
+    // 3. VIEW_CONFIRM_DELETE & VIEW_CONFIRM_DELETE_ALL (Borderless #18181B)
+    // =========================================================================
+    auto buildConfirmModal = [&](lv_obj_t *&out_root, const char *title_txt, lv_obj_t *&out_sub,
+                                 const char *confirm_icon, lv_event_cb_t on_confirm, lv_obj_t **out_title = nullptr) {
+        out_root = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_80);
+        lv_obj_t *card = lv_obj_create(out_root);
+        lv_obj_set_size(card, 296, LV_SIZE_CONTENT);
+        lv_obj_center(card);
+        orb_ui::styleFlatContainer(card, orb_ui::COL_SURFACE, LV_OPA_COVER, 22, 20);
+        lv_obj_set_style_pad_row(card, 12, 0);
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+        lv_obj_t *t = lv_label_create(card);
+        lv_label_set_text(t, title_txt);
+        lv_obj_set_style_text_font(t, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_color(t, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+        if (out_title) *out_title = t;
+
+        out_sub = lv_label_create(card);
+        lv_label_set_text(out_sub, "");
+        lv_obj_set_style_text_font(out_sub, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_color(out_sub, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+
+        lv_obj_t *btn_row = lv_obj_create(card);
+        lv_obj_set_size(btn_row, LV_PCT(100), LV_SIZE_CONTENT);
+        orb_ui::styleFlatContainer(btn_row, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+        lv_obj_set_style_pad_top(btn_row, 6, 0);
+        lv_obj_set_style_pad_column(btn_row, 24, 0);
+        lv_obj_set_flex_flow(btn_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(btn_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+        orb_ui::makeCircleIconBtn(
+            btn_row, 48, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+            ORB_ICON_X, orb_ui::COL_TEXT_PRIMARY,
+            [](lv_event_t *e) {
+                auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+                if (self) self->showView(ViewId::PHOTO_SETTINGS);
+            }, this);
+
+        orb_ui::makeCircleIconBtn(
+            btn_row, 48, orb_ui::COL_DANGER_BG, orb_ui::COL_DANGER_PRESSED,
+            confirm_icon, orb_ui::COL_DANGER_TEXT, on_confirm, this);
+    };
+
+    buildConfirmModal(
+        _view_confirm_del, "Delete this photo?", _lbl_del_sub, ORB_ICON_TRASH_2,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (!self || self->_photos.empty()) return;
+            std::string del_id = self->_photos[self->_index].id;
+            PhotoStore::instance().deletePhoto(del_id);
+            size_t prev_idx = self->_index;
+            self->_photos = PhotoStore::instance().listPhotos();
+            if (self->_photos.empty()) {
+                self->_index = 0;
+                self->showView(ViewId::EMPTY);
+            } else {
+                self->_index = std::min(prev_idx, self->_photos.size() - 1);
+                self->showView(ViewId::PHOTO);
+                self->showCurrentPhoto();
+            }
+        });
+
+    lv_obj_t *all_sub = nullptr;
+    buildConfirmModal(
+        _view_confirm_del_all, "Delete all photos?", all_sub, ORB_ICON_FLAME,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (!self) return;
+            PhotoStore::instance().deleteAllPhotos();
+            self->_photos.clear();
+            self->_index = 0;
+            self->_prefs.last_id.clear();
+            PhotoStore::instance().savePrefs(self->_prefs);
+            self->showView(ViewId::EMPTY);
+        }, &_lbl_del_all_title);
+    lv_label_set_text(all_sub, "Cannot be undone");
+    lv_obj_set_style_text_color(all_sub, lv_color_hex(orb_ui::COL_DANGER_TEXT), 0);
+
+    // =========================================================================
+    // 4. VIEW_EMPTY (0 photos)
+    // =========================================================================
+    _view_empty = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_COVER);
+
+    lv_obj_t *empty_col = lv_obj_create(_view_empty);
+    lv_obj_set_size(empty_col, 312, LV_SIZE_CONTENT);
+    lv_obj_align(empty_col, LV_ALIGN_CENTER, 0, -14);
+    orb_ui::styleFlatContainer(empty_col, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_row(empty_col, 14, 0);
+    lv_obj_set_flex_flow(empty_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(empty_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *e_title = lv_label_create(empty_col);
+    lv_label_set_text(e_title, "Photo");
+    lv_obj_set_style_text_color(e_title, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+    lv_obj_set_style_text_font(e_title, &lv_font_montserrat_20, 0);
+
+    lv_obj_t *e_msg = lv_label_create(empty_col);
+    lv_label_set_text(e_msg, "No Photos");
+    lv_obj_set_style_text_color(e_msg, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    lv_obj_set_style_text_font(e_msg, &lv_font_montserrat_12, 0);
+
+    orb_ui::makeCapsuleBtn(
+        empty_col, 240, 48, orb_ui::COL_ACCENT, orb_ui::COL_ACCENT_PRESSED,
+        ORB_ICON_IMAGE_PLUS, "Add Photos", &lv_font_montserrat_16, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->startTransferMode();
+        }, this);
+
+    lv_obj_t *btn_empty_home = orb_ui::makeCircleIconBtn(
+        _view_empty, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_HOME, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self && self->_on_exit) self->_on_exit(self->_exit_ctx);
+        }, this);
+    lv_obj_align(btn_empty_home, LV_ALIGN_BOTTOM_MID, 0, -34);
+
+    // =========================================================================
+    // 5. VIEW_TRANSFER (Equatorial 368px QR + 68px Code parallel layout)
+    // =========================================================================
+    _view_transfer = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_COVER);
+
+    // Upper header (SSID + URL)
+    lv_obj_t *tx_hdr = lv_obj_create(_view_transfer);
+    lv_obj_set_size(tx_hdr, 300, LV_SIZE_CONTENT);
+    lv_obj_align(tx_hdr, LV_ALIGN_TOP_MID, 0, 68);
+    orb_ui::styleFlatContainer(tx_hdr, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_row(tx_hdr, 4, 0);
+    lv_obj_set_flex_flow(tx_hdr, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(tx_hdr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *ssid_row = lv_obj_create(tx_hdr);
+    lv_obj_set_size(ssid_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(ssid_row, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(ssid_row, 8, 0);
+    lv_obj_set_flex_flow(ssid_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ssid_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *ic_wifi = lv_label_create(ssid_row);
+    lv_label_set_text(ic_wifi, ORB_ICON_WIFI);
+    lv_obj_set_style_text_font(ic_wifi, &orb_font_icons_16, 0);
+    lv_obj_set_style_text_color(ic_wifi, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+
+    _lbl_tx_ssid = lv_label_create(ssid_row);
+    lv_label_set_text(_lbl_tx_ssid, "PhotoOrb-0000");
+    lv_obj_set_style_text_font(_lbl_tx_ssid, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(_lbl_tx_ssid, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+
+    _lbl_tx_url = lv_label_create(tx_hdr);
+    lv_label_set_text(_lbl_tx_url, "http://192.168.4.1");
+    lv_obj_set_style_text_font(_lbl_tx_url, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(_lbl_tx_url, lv_color_hex(orb_ui::COL_TEXT_SPEC), 0);
+
+    // Central parallel cards (total width 368px, gap 16px, height 176px)
+    lv_obj_t *tx_mid = lv_obj_create(_view_transfer);
+    lv_obj_set_size(tx_mid, 368, 176);
+    lv_obj_center(tx_mid);
+    orb_ui::styleFlatContainer(tx_mid, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(tx_mid, 16, 0);
+    lv_obj_set_flex_flow(tx_mid, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(tx_mid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    // Left: 176x176 white rounded QR card (r=24, pad=11)
+    lv_obj_t *qr_card = lv_obj_create(tx_mid);
+    lv_obj_set_size(qr_card, 176, 176);
+    orb_ui::styleFlatContainer(qr_card, 0xFFFFFF, LV_OPA_COVER, 24, 11);
+
+    _tx_qrcode = lv_qrcode_create(qr_card);
+    lv_qrcode_set_size(_tx_qrcode, 154);
+    lv_qrcode_set_dark_color(_tx_qrcode, lv_color_hex(0x000000));
+    lv_qrcode_set_light_color(_tx_qrcode, lv_color_hex(0xFFFFFF));
+    lv_qrcode_set_quiet_zone(_tx_qrcode, true);
+    lv_obj_center(_tx_qrcode);
+
+    // Right: 176x176 dark surface code card (#18181B, r=24, border=0)
+    lv_obj_t *code_card = lv_obj_create(tx_mid);
+    lv_obj_set_size(code_card, 176, 176);
+    orb_ui::styleFlatContainer(code_card, orb_ui::COL_SURFACE, LV_OPA_COVER, 24, 14);
+    lv_obj_set_flex_flow(code_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(code_card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *code_hdr = lv_obj_create(code_card);
+    lv_obj_set_size(code_hdr, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(code_hdr, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(code_hdr, 6, 0);
+    lv_obj_set_flex_flow(code_hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(code_hdr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *ic_key = lv_label_create(code_hdr);
+    lv_label_set_text(ic_key, ORB_ICON_KEY_ROUND);
+    lv_obj_set_style_text_font(ic_key, &orb_font_icons_16, 0);
+    lv_obj_set_style_text_color(ic_key, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+
+    lv_obj_t *lbl_code_t = lv_label_create(code_hdr);
+    lv_label_set_text(lbl_code_t, "Code");
+    lv_obj_set_style_text_font(lbl_code_t, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(lbl_code_t, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+
+    _lbl_tx_code = lv_label_create(code_card);
+    lv_label_set_text(_lbl_tx_code, "00");
+    lv_obj_set_style_text_font(_lbl_tx_code, &orb_font_hero_68, 0);
+    lv_obj_set_style_text_color(_lbl_tx_code, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+
+    _lbl_tx_status = lv_label_create(code_card);
+    lv_label_set_text(_lbl_tx_status, "Waiting");
+    lv_obj_set_width(_lbl_tx_status, 148);
+    lv_obj_set_style_text_align(_lbl_tx_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(_lbl_tx_status, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(_lbl_tx_status, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(_lbl_tx_status, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+
+    // Lower storage summary + bottom Back button
+    _lbl_tx_storage = lv_label_create(_view_transfer);
+    lv_label_set_text(_lbl_tx_storage, "0 photos");
+    lv_obj_set_width(_lbl_tx_storage, 260);
+    lv_obj_set_style_text_align(_lbl_tx_storage, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(_lbl_tx_storage, LV_LABEL_LONG_DOT);
+    lv_obj_align(_lbl_tx_storage, LV_ALIGN_BOTTOM_MID, 0, -96);
+    lv_obj_set_style_text_font(_lbl_tx_storage, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(_lbl_tx_storage, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+
+    lv_obj_t *btn_tx_back = orb_ui::makeCircleIconBtn(
+        _view_transfer, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_ARROW_LEFT, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->stopTransferMode();
+        }, this);
+    lv_obj_align(btn_tx_back, LV_ALIGN_BOTTOM_MID, 0, -34);
+
+    _hint_shown = false;
+    updateSlideshowControls();
+    updateSettingsIntervalButtons();
+    reloadPhotosAndDisplay(_prefs.last_id);
+    return true;
+}
+
+void PhotoUi::destroy(void)
+{
+    _screen = nullptr;
+    stopTransferMode();
+
+    if (_slideshow_timer) {
+        lv_timer_del(_slideshow_timer);
+        _slideshow_timer = nullptr;
+    }
+    if (_overlay_timer) {
+        lv_timer_del(_overlay_timer);
+        _overlay_timer = nullptr;
+    }
+    if (_transfer_timer) {
+        lv_timer_del(_transfer_timer);
+        _transfer_timer = nullptr;
+    }
+    if (_hint_timer) {
+        lv_timer_del(_hint_timer);
+        _hint_timer = nullptr;
+    }
+
+    _decoder.releaseBuffers();
+    _photos.clear();
+
+    _view_empty = nullptr;
+    _view_photo = nullptr;
+    _img_obj = nullptr;
+    _corrupt_box = nullptr;
+    _lbl_corrupt_id = nullptr;
+    _slide_arc = nullptr;
+    _touch_layer = nullptr;
+    _photo_overlay = nullptr;
+    _lbl_page = nullptr;
+    _lbl_exif_cam = nullptr;
+    _lbl_exif_spec = nullptr;
+    _row_exif_meta = nullptr;
+    _lbl_exif_date = nullptr;
+    _lbl_exif_memo = nullptr;
+    _lbl_exif_none = nullptr;
+    _btn_play = nullptr;
+    _lbl_play_icon = nullptr;
+    _hint_pill = nullptr;
+    _hint_shown = false;
+    _view_settings = nullptr;
+    for (int i = 0; i < 4; ++i) {
+        _btn_intervals[i] = nullptr;
+        _lbl_intervals[i] = nullptr;
+    }
+    _view_confirm_del = nullptr;
+    _lbl_del_sub = nullptr;
+    _view_confirm_del_all = nullptr;
+    _lbl_del_all_title = nullptr;
+    _view_transfer = nullptr;
+    _tx_qrcode = nullptr;
+    _lbl_tx_ssid = nullptr;
+    _lbl_tx_url = nullptr;
+    _lbl_tx_code = nullptr;
+    _lbl_tx_status = nullptr;
+    _lbl_tx_storage = nullptr;
+    _tx_qr_ssid.clear();
+    _slide_elapsed_ms = 0;
+    _slide_start_tick = 0;
+    _slide_completing = false;
+    _slide_complete_tick = 0;
+}
+
+void PhotoUi::onPause(void)
+{
+    _paused = true;
+    if (_view == ViewId::TRANSFER) {
+        stopTransferMode();
+    }
+    showOverlay(false);
+    syncSlideshowTimer();
+}
+
+void PhotoUi::onResume(void)
+{
+    _paused = false;
+    reloadPhotosAndDisplay(_prefs.last_id);
+}
+
+bool PhotoUi::handleBack(void)
+{
+    if (_view == ViewId::CONFIRM_DELETE || _view == ViewId::CONFIRM_DELETE_ALL) {
+        showView(ViewId::PHOTO_SETTINGS);
+        return true;
+    }
+    if (_view == ViewId::PHOTO_SETTINGS) {
+        showView(ViewId::PHOTO);
+        return true;
+    }
+    if (_view == ViewId::TRANSFER) {
+        stopTransferMode();
+        return true;
+    }
+    if (_view == ViewId::PHOTO && _photo_overlay && !lv_obj_has_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN)) {
+        showOverlay(false);
+        return true;
+    }
+    return false;
+}
+
+void PhotoUi::showView(ViewId view)
+{
+    _view = view;
+    if (!_screen) return;
+
+    auto setHidden = [](lv_obj_t *obj, bool hide) {
+        if (!obj) return;
+        if (hide) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    };
+
+    const bool is_modal = (view == ViewId::CONFIRM_DELETE || view == ViewId::CONFIRM_DELETE_ALL);
+
+    // Always clear photo image source when leaving VIEW_PHOTO to avoid CO5300 ghosting
+    if (view != ViewId::PHOTO && _img_obj) {
+        hideHint();
+        showOverlay(false);
+        lv_obj_add_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
+        lv_image_set_src(_img_obj, nullptr);
+        if (_corrupt_box) lv_obj_add_flag(_corrupt_box, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    setHidden(_view_empty, view != ViewId::EMPTY);
+    setHidden(_view_photo, view != ViewId::PHOTO);
+    setHidden(_view_settings, !(view == ViewId::PHOTO_SETTINGS || is_modal));
+    setHidden(_view_confirm_del, view != ViewId::CONFIRM_DELETE);
+    setHidden(_view_confirm_del_all, view != ViewId::CONFIRM_DELETE_ALL);
+    setHidden(_view_transfer, view != ViewId::TRANSFER);
+
+    if (view == ViewId::PHOTO) {
+        if (_img_obj && lv_image_get_src(_img_obj) == nullptr && !_photos.empty()) {
+            if (!_corrupted_current && _current_dsc.data != nullptr) {
+                lv_image_set_src(_img_obj, &_current_dsc);
+                lv_obj_clear_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                showCurrentPhoto();
+            }
+        }
+        updateSlideshowControls();
+    } else if (view == ViewId::PHOTO_SETTINGS) {
+        updateSettingsIntervalButtons();
+        lv_obj_move_foreground(_view_settings);
+    } else if (view == ViewId::CONFIRM_DELETE) {
+        if (_lbl_del_sub) {
+            lv_label_set_text_fmt(_lbl_del_sub, "Photo %02u / %02u",
+                                  static_cast<unsigned>(_index + 1), static_cast<unsigned>(_photos.size()));
+        }
+        lv_obj_move_foreground(_view_confirm_del);
+    } else if (view == ViewId::CONFIRM_DELETE_ALL) {
+        if (_lbl_del_all_title) {
+            lv_label_set_text_fmt(_lbl_del_all_title, "Delete all %u photos?", static_cast<unsigned>(_photos.size()));
+        }
+        lv_obj_move_foreground(_view_confirm_del_all);
+    } else if (view == ViewId::EMPTY) {
+        lv_obj_move_foreground(_view_empty);
+    } else if (view == ViewId::TRANSFER) {
+        lv_obj_move_foreground(_view_transfer);
+    }
+
+    lv_obj_invalidate(_screen);
+    syncSlideshowTimer();
+}
+
+void PhotoUi::reloadPhotosAndDisplay(const std::string &prefer_id)
+{
+    PhotoStore::instance().scan();
+    _photos = PhotoStore::instance().listPhotos();
+
+    if (_photos.empty()) {
+        _index = 0;
+        showView(ViewId::EMPTY);
+        return;
+    }
+
+    _index = 0;
+    if (!prefer_id.empty()) {
+        for (size_t i = 0; i < _photos.size(); ++i) {
+            if (_photos[i].id == prefer_id) {
+                _index = i;
+                break;
+            }
+        }
+    }
+    showView(ViewId::PHOTO);
+    showCurrentPhoto();
+}
+
+void PhotoUi::showCurrentPhoto(void)
+{
+    if (_photos.empty()) {
+        showView(ViewId::EMPTY);
+        return;
+    }
+    if (_index >= _photos.size()) {
+        _index = 0;
+    }
+
+    const PhotoMeta &m = _photos[_index];
+    std::string path = PhotoStore::makeJpegPath(m.id);
+    if (_decoder.decodeFile(path.c_str(), _current_dsc)) {
+        _corrupted_current = false;
+        lv_image_set_src(_img_obj, &_current_dsc);
+        lv_obj_clear_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_corrupt_box, LV_OBJ_FLAG_HIDDEN);
+        if (!_hint_shown) {
+            showHintOnce();
+        }
+    } else {
+        _corrupted_current = true;
+        lv_obj_add_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
+        lv_image_set_src(_img_obj, nullptr);
+        lv_label_set_text_fmt(_lbl_corrupt_id, "ID: %s", m.id.c_str());
+        lv_obj_clear_flag(_corrupt_box, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (_prefs.last_id != m.id) {
+        _prefs.last_id = m.id;
+        PhotoStore::instance().savePrefs(_prefs);
+    }
+    _slide_elapsed_ms = 0;
+    _slide_completing = false;
+    _slide_start_tick = lv_tick_get();
+    if (_slide_arc) {
+        lv_arc_set_value(_slide_arc, 0);
+        lv_obj_invalidate(_slide_arc);
+    }
+    if (_slideshow_timer) {
+        lv_timer_reset(_slideshow_timer);
+    }
+    updateOverlayContent();
+}
+
+void PhotoUi::stepPhoto(int delta, bool from_slideshow)
+{
+    if (_photos.size() <= 1) {
+        return;
+    }
+    const size_t n = _photos.size();
+    if (!from_slideshow) {
+        if (delta >= 0) {
+            _index = (_index + static_cast<size_t>(delta)) % n;
+        } else {
+            _index = (_index + n - (static_cast<size_t>(-delta) % n)) % n;
+        }
+        showCurrentPhoto();
+        syncSlideshowTimer();
+        return;
+    }
+
+    for (size_t attempt = 0; attempt < n; ++attempt) {
+        _index = (_index + 1) % n;
+        showCurrentPhoto();
+        if (!_corrupted_current) {
+            return;
+        }
+    }
+    _prefs.slideshow = false;
+    PhotoStore::instance().savePrefs(_prefs);
+    updateSlideshowControls();
+    syncSlideshowTimer();
+}
+
+void PhotoUi::showOverlay(bool show)
+{
+    if (!_photo_overlay) return;
+    if (show && _view == ViewId::PHOTO && !_photos.empty()) {
+        if (_slideshow_timer && !_slide_completing) {
+            const uint32_t total_ms = static_cast<uint32_t>(_prefs.slide_sec) * 1000U;
+            const uint32_t cap = (total_ms > 50U) ? (total_ms - 50U) : 0U;
+            _slide_elapsed_ms = std::min(cap, _slide_elapsed_ms + lv_tick_elaps(_slide_start_tick));
+        }
+        hideHint();
+        updateOverlayContent();
+        updateSlideshowControls();
+        lv_obj_clear_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN);
+        resetOverlayTimer();
+    } else {
+        lv_obj_add_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN);
+        if (_overlay_timer) {
+            lv_timer_del(_overlay_timer);
+            _overlay_timer = nullptr;
+        }
+    }
+    syncSlideshowTimer();
+}
+
+void PhotoUi::resetOverlayTimer(void)
+{
+    if (_overlay_timer) {
+        lv_timer_del(_overlay_timer);
+        _overlay_timer = nullptr;
+    }
+    if (_photo_overlay && !lv_obj_has_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN)) {
+        _overlay_timer = lv_timer_create(onOverlayTimer, OVERLAY_AUTO_HIDE_MS, this);
+        lv_timer_set_repeat_count(_overlay_timer, 1);
+    }
+}
+
+void PhotoUi::updateOverlayContent(void)
+{
+    if (_photos.empty() || !_lbl_page) return;
+    const PhotoMeta &m = _photos[_index];
+    lv_label_set_text_fmt(_lbl_page, "%02u / %02u",
+                          static_cast<unsigned>(_index + 1), static_cast<unsigned>(_photos.size()));
+
+    auto setRow = [](lv_obj_t *lbl, const std::string &val) {
+        if (val.empty()) {
+            lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_label_set_text(lbl, val.c_str());
+            lv_obj_clear_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+        }
+    };
+
+    std::string spec;
+    auto appendSpec = [&](const std::string &s) {
+        if (s.empty()) return;
+        if (!spec.empty()) spec += " " ORB_BULLET " ";
+        spec += s;
+    };
+    appendSpec(m.focal_length);
+    appendSpec(m.aperture);
+    appendSpec(m.shutter);
+    appendSpec(m.iso);
+
+    std::string cam_line = m.camera;
+    if (!m.lens.empty()) {
+        if (!cam_line.empty()) cam_line += " " ORB_BULLET " ";
+        cam_line += m.lens;
+    }
+
+    setRow(_lbl_exif_cam, cam_line);
+    setRow(_lbl_exif_spec, spec);
+    setRow(_lbl_exif_date, m.date);
+    setRow(_lbl_exif_memo, m.memo);
+
+    const bool has_meta_row = !m.date.empty() || !m.memo.empty();
+    if (has_meta_row) lv_obj_clear_flag(_row_exif_meta, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(_row_exif_meta, LV_OBJ_FLAG_HIDDEN);
+
+    const bool any = !cam_line.empty() || !spec.empty() || has_meta_row;
+    if (any) lv_obj_add_flag(_lbl_exif_none, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_clear_flag(_lbl_exif_none, LV_OBJ_FLAG_HIDDEN);
+}
+
+void PhotoUi::updateSlideshowControls(void)
+{
+    if (_lbl_play_icon) {
+        lv_label_set_text(_lbl_play_icon, _prefs.slideshow ? ORB_ICON_PAUSE : ORB_ICON_PLAY);
+    }
+    if (_btn_play) {
+        lv_obj_set_style_bg_color(
+            _btn_play,
+            lv_color_hex(_prefs.slideshow ? orb_ui::COL_ACCENT : orb_ui::COL_SURFACE_ALT), 0);
+        lv_obj_set_style_bg_color(
+            _btn_play,
+            lv_color_hex(_prefs.slideshow ? orb_ui::COL_ACCENT_PRESSED : orb_ui::COL_SURFACE_PRESSED), LV_STATE_PRESSED);
+    }
+}
+
+void PhotoUi::updateSettingsIntervalButtons(void)
+{
+    for (int i = 0; i < 4; ++i) {
+        if (!_btn_intervals[i]) continue;
+        const bool sel = (kIntervalOpts[i] == _prefs.slide_sec);
+        lv_obj_set_style_bg_color(
+            _btn_intervals[i],
+            lv_color_hex(sel ? orb_ui::COL_ACCENT : orb_ui::COL_SURFACE_ALT), 0);
+        lv_obj_set_style_bg_color(
+            _btn_intervals[i],
+            lv_color_hex(sel ? orb_ui::COL_ACCENT_PRESSED : orb_ui::COL_SURFACE_PRESSED), LV_STATE_PRESSED);
+    }
+}
+
+void PhotoUi::syncSlideshowTimer(void)
+{
+    const bool show_arc = (!_paused && _view == ViewId::PHOTO && _prefs.slideshow && _photos.size() > 1);
+    const bool overlay_open = _photo_overlay && !lv_obj_has_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN);
+    const uint32_t total_ms = static_cast<uint32_t>(_prefs.slide_sec) * 1000U;
+
+    if (_slideshow_timer) {
+        if (show_arc && overlay_open && !_slide_completing && total_ms > 0) {
+            const uint32_t el = _slide_elapsed_ms + lv_tick_elaps(_slide_start_tick);
+            _slide_elapsed_ms = (el < total_ms) ? el : (total_ms - 1U);
+        }
+        lv_timer_del(_slideshow_timer);
+        _slideshow_timer = nullptr;
+    }
+
+    if (_slide_arc) {
+        if (show_arc) {
+            lv_obj_clear_flag(_slide_arc, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(_slide_arc, LV_OBJ_FLAG_HIDDEN);
+            _slide_elapsed_ms = 0;
+            _slide_completing = false;
+            lv_arc_set_value(_slide_arc, 0);
+        }
+    }
+
+    if (show_arc && !overlay_open) {
+        _slide_completing = false;
+        _slide_start_tick = lv_tick_get();
+        _slideshow_timer = lv_timer_create(onSlideshowTimer, SLIDE_ARC_TICK_MS, this);
+    }
+}
+
+void PhotoUi::startTransferMode(void)
+{
+    if (_view == ViewId::TRANSFER) {
+        return;
+    }
+    _tx_qr_ssid.clear();
+    showView(ViewId::TRANSFER);
+    if (_lbl_tx_ssid) {
+        lv_label_set_text(_lbl_tx_ssid, "Starting...");
+    }
+    if (_lbl_tx_code) {
+        lv_label_set_text(_lbl_tx_code, "--");
+    }
+    if (_lbl_tx_status) {
+        lv_label_set_text(_lbl_tx_status, "Starting Wi-Fi...");
+        lv_obj_set_style_text_color(_lbl_tx_status, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    }
+    lv_refr_now(nullptr);
+
+    if (!_server.start(onServerStateChanged, onServerStopRequested, this)) {
+        std::string err = _server.getLastError();
+        if (err.empty()) {
+            err = "Start failed";
+        }
+        ESP_LOGE(TAG, "Failed to start TransferServer: %s", err.c_str());
+        if (_lbl_tx_ssid) {
+            lv_label_set_text(_lbl_tx_ssid, "Wi-Fi Error");
+        }
+        if (_lbl_tx_code) {
+            lv_label_set_text(_lbl_tx_code, "!!");
+        }
+        if (_lbl_tx_status) {
+            lv_label_set_text(_lbl_tx_status, err.c_str());
+            lv_obj_set_style_text_color(_lbl_tx_status, lv_color_hex(orb_ui::COL_DANGER_TEXT), 0);
+        }
+        if (_view_transfer) {
+            lv_obj_invalidate(_view_transfer);
+        }
+        return;
+    }
+    if (!_transfer_timer) {
+        _transfer_timer = lv_timer_create(onTransferTickTimer, 1000, this);
+    }
+    refreshTransferUi();
+}
+
+void PhotoUi::stopTransferMode(void)
+{
+    if (_transfer_timer) {
+        lv_timer_del(_transfer_timer);
+        _transfer_timer = nullptr;
+    }
+    if (_server.isRunning()) {
+        _server.stop();
+    }
+    if (_screen && _view == ViewId::TRANSFER) {
+        PhotoStore::instance().scan();
+        auto list = PhotoStore::instance().listPhotos();
+        std::string target = list.empty() ? "" : list.back().id;
+        reloadPhotosAndDisplay(target);
+    }
+}
+
+void PhotoUi::refreshTransferUi(void)
+{
+    if (!_view_transfer || _view != ViewId::TRANSFER) {
+        return;
+    }
+    TransferUiState st = _server.getUiState();
+    lv_label_set_text(_lbl_tx_ssid, st.ssid.c_str());
+    lv_label_set_text(_lbl_tx_code, st.code.c_str());
+
+    const char *short_status = st.sta_connected ? "Connected" : "Waiting";
+    if (!st.status_text.empty() && st.status_text != "Waiting for Wi-Fi...") {
+        short_status = st.status_text.c_str();
+    }
+    lv_label_set_text(_lbl_tx_status, short_status);
+    lv_obj_set_style_text_color(
+        _lbl_tx_status,
+        lv_color_hex(st.sta_connected ? orb_ui::COL_ACCENT_TEXT : orb_ui::COL_TEXT_META), 0);
+
+    if (!st.ssid.empty() && st.ssid != _tx_qr_ssid && _tx_qrcode) {
+        std::string qr_payload = "WIFI:T:nopass;S:" + st.ssid + ";;";
+        lv_qrcode_update(_tx_qrcode, qr_payload.c_str(), static_cast<uint32_t>(qr_payload.size()));
+        _tx_qr_ssid = st.ssid;
+    }
+
+    StorageInfo si = PhotoStore::instance().getStorageInfo();
+    const unsigned free_mb_x10 = static_cast<unsigned>((si.free_bytes * 10ULL) / (1024ULL * 1024ULL));
+    lv_label_set_text_fmt(
+        _lbl_tx_storage, "%u photos | %u.%u MB free",
+        static_cast<unsigned>(si.photo_count), free_mb_x10 / 10U, free_mb_x10 % 10U
+    );
+}
+
+void PhotoUi::showHintOnce(void)
+{
+    if (!_hint_pill || _hint_shown) return;
+    _hint_shown = true;
+    lv_obj_clear_flag(_hint_pill, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(_hint_pill);
+    if (_hint_timer) {
+        lv_timer_del(_hint_timer);
+    }
+    _hint_timer = lv_timer_create(onHintTimer, 3500, this);
+    lv_timer_set_repeat_count(_hint_timer, 1);
+}
+
+void PhotoUi::hideHint(void)
+{
+    if (_hint_timer) {
+        lv_timer_del(_hint_timer);
+        _hint_timer = nullptr;
+    }
+    if (_hint_pill) {
+        lv_obj_add_flag(_hint_pill, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void PhotoUi::onTouchEvent(lv_event_t *e)
+{
+    auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+    if (!self || self->_view != ViewId::PHOTO) {
+        return;
+    }
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+
+    lv_point_t pt = {};
+    lv_indev_get_point(indev, &pt);
+
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        self->hideHint();
+        self->_press_pt = pt;
+        self->_pressing = true;
+    } else if (code == LV_EVENT_RELEASED && self->_pressing) {
+        self->_pressing = false;
+        const int dx = pt.x - self->_press_pt.x;
+        const int dy = pt.y - self->_press_pt.y;
+        const int adx = std::abs(dx);
+        const int ady = std::abs(dy);
+
+        if (adx >= 50 && adx * 2 > ady * 3) {
+            self->stepPhoto(dx < 0 ? 1 : -1, false);
+        } else if (adx < 15 && ady < 15) {
+            const bool is_hidden = lv_obj_has_flag(self->_photo_overlay, LV_OBJ_FLAG_HIDDEN);
+            self->showOverlay(is_hidden);
+        }
+    }
+}
+
+void PhotoUi::onSlideshowTimer(lv_timer_t *t)
+{
+    auto *self = static_cast<PhotoUi *>(lv_timer_get_user_data(t));
+    if (!self) return;
+
+    const uint32_t total_ms = static_cast<uint32_t>(self->_prefs.slide_sec) * 1000U;
+    if (total_ms == 0) return;
+
+    if (self->_slide_completing) {
+        if (lv_tick_elaps(self->_slide_complete_tick) >= SLIDE_COMPLETE_HOLD_MS) {
+            self->_slide_completing = false;
+            self->_slide_elapsed_ms = 0;
+            self->stepPhoto(1, true);
+        }
+        return;
+    }
+
+    const uint32_t elapsed = self->_slide_elapsed_ms + lv_tick_elaps(self->_slide_start_tick);
+    if (elapsed >= total_ms) {
+        self->_slide_completing = true;
+        self->_slide_complete_tick = lv_tick_get();
+        if (self->_slide_arc) {
+            lv_arc_set_value(self->_slide_arc, 1000);
+            lv_obj_invalidate(self->_slide_arc);
+        }
+    } else if (self->_slide_arc) {
+        int32_t val = static_cast<int32_t>((elapsed * 1000ULL) / total_ms);
+        if (val > 999) val = 999;
+        lv_arc_set_value(self->_slide_arc, val);
+    }
+}
+
+void PhotoUi::onOverlayTimer(lv_timer_t *t)
+{
+    auto *self = static_cast<PhotoUi *>(lv_timer_get_user_data(t));
+    if (self) {
+        self->_overlay_timer = nullptr;
+        self->showOverlay(false);
+    }
+}
+
+void PhotoUi::onTransferTickTimer(lv_timer_t *t)
+{
+    auto *self = static_cast<PhotoUi *>(lv_timer_get_user_data(t));
+    if (!self) return;
+    if (self->_server.tick()) {
+        self->stopTransferMode();
+        return;
+    }
+    self->refreshTransferUi();
+}
+
+void PhotoUi::onHintTimer(lv_timer_t *t)
+{
+    auto *self = static_cast<PhotoUi *>(lv_timer_get_user_data(t));
+    if (self) {
+        self->_hint_timer = nullptr;
+        if (self->_hint_pill) {
+            lv_obj_add_flag(self->_hint_pill, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void PhotoUi::onServerStateChanged(void *user_data)
+{
+    auto *self = static_cast<PhotoUi *>(user_data);
+    if (self) {
+        self->refreshTransferUi();
+    }
+}
+
+void PhotoUi::onServerStopRequested(void *user_data)
+{
+    auto *self = static_cast<PhotoUi *>(user_data);
+    if (self) {
+        self->stopTransferMode();
+    }
+}
+
+} // namespace photo_app
