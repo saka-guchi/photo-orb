@@ -24,14 +24,14 @@
   - `firmware/`
   - `hardware/`
 - **`examples/esp-idf/03_esp-brookesia/` 内の分離ルール**:
-  - `components/brookesia_core/`・`components/brookesia_app_squareline_demo/`・`main/CMakeLists.txt`・`main/idf_component.yml` は **変更しない**。
-  - 不要なサンプルアプリ（`Squareline`）はディレクトリを残置したまま、`examples/esp-idf/03_esp-brookesia/CMakeLists.txt` の `set(EXCLUDE_COMPONENTS brookesia_app_squareline_demo)` によりビルドおよびランチャーから除外する。
+  - `components/brookesia_core/`・`main/CMakeLists.txt`・`main/idf_component.yml` は **変更しない**。
+  - 不要なサンプルアプリ（`components/brookesia_app_squareline_demo/`）はディレクトリごと削除し、`examples/esp-idf/03_esp-brookesia/CMakeLists.txt` は無改変（`EXCLUDE_COMPONENTS` なし）に戻すことでビルドおよびランチャーから除外する。
   - 新規機能は独立コンポーネントとして `examples/esp-idf/03_esp-brookesia/components/` 配下に隔離し、アプリは `ESP_UTILS_REGISTER_PLUGIN_WITH_CONSTRUCTOR` + `WHOLE_ARCHIVE` により `initAppFromRegistry()` へ自動登録させる:
     - `components/brookesia_app_photo_orb/`: PhotoOrb 本体（閲覧・転送・LittleFS・JPEG デコード）
     - `components/brookesia_app_settings/`: 466×466 円形最適化 Setting アプリ（v1 軽量実用セット）
     - `components/photo_orb_sys/`: 466×466 円形専用 Stylesheet・AXP2101 バッテリー監視・Wi-Fi/時計ステータスバー更新の共通サービス
   - 依存コンポーネント追加（例: `joltwallet/littlefs`）も `components/brookesia_app_photo_orb/idf_component.yml` 内に閉じる。
-  - 既存ファイルの変更は原則として `partitions.csv`・`sdkconfig.defaults`・`CMakeLists.txt`（1 行除外）・`main/main.cpp`（円形 Stylesheet 適用とシステムステータス更新開始の最小フックのみ）に留める。
+  - 既存ファイルの変更は原則として `partitions.csv`・`sdkconfig.defaults`・`main/main.cpp`（円形 Stylesheet 適用とシステムステータス更新開始の最小フックのみ）に留める。
 
 ## 3. ビルド検証とフラッシュ制約
 
@@ -88,3 +88,5 @@
 - **2026-12-06 — LVGL 縞状残像の根本原因特定（SPI DMA SRAM 化）と円形ミニマル UI 全面刷新**:
   - **縞状残像の原因と恒久対策**: Waveshare BSP (`esp32_s3_touch_amoled_1_75c.c`) が `use_psram = true`, `buffer_height = 50` (`46.6 KB × 2`) で LVGL 描画バッファを PSRAM に確保する一方、`esp_lcd_panel_io_spi` が `SPI_TRANS_DMA_USE_PSRAM` を使わないため、`spi_master` がフラッシュ毎に内部 DMA SRAM から `46.6 KB`（ダブルバッファ時 `93.2 KB`）の一時バウンスバッファを動的確保していた。Wi-Fi SoftAP 起動により内部 SRAM が断片化・不足すると交互の 50px ストリップ送信が `ESP_ERR_NO_MEM` でドロップされ、CO5300 GRAM 上に前画面が 50px 縞状に残存した。`main.cpp` の Phone 開始前に `photo_orb_sys::configureInternalDmaDrawBuffers(disp)` を呼び出し、CO5300 rounder（2px 境界）を満たす `24 行 × 466 px × 2 B = 22,368 B`（64B アライン `22,400 B`）× 2 本を `MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL` で起動直後に固定確保して `lv_display_set_buffers` へ差し替えることでバウンス動的確保をゼロ化した。
   - **純黒モノトーン円形 UI 刷新**: ランチャー/ステータスバー・`PhotoOrbUi`・`SettingsApp` をすべて純黒（`#000000` / `#121214` / `#1E1E22` / `#27272A` / `#E4E4E7` / 控えめ赤 `#2A1416`）ベースへ統一し、`_overlay_card` や `_transfer_box` 内カードの青い矩形枠線を廃止。`_del_backdrop` 全画面化、`setTransferQrMode()` での URL/状態/容量ラベル排他表示＋`lv_obj_invalidate(_screen)` により QR 切替時の重なりを解消した（ビルド `esp-brookesia.bin`: `0x32c280` / 3,326,592 B、空き 47%）。
+- **2026-12-06 — `brookesia_app_squareline_demo` の削除と `CMakeLists.txt` 原状回復**:
+  - ユーザー要望に基づき `examples/esp-idf/03_esp-brookesia/components/brookesia_app_squareline_demo/` を削除し、`examples/esp-idf/03_esp-brookesia/CMakeLists.txt` の `set(EXCLUDE_COMPONENTS brookesia_app_squareline_demo)` も削除して upstream ボイラープレートへ戻した。将来の Waveshare upstream マージ時に `brookesia_app_squareline_demo/` 配下で delete/modify コンフリクトが出た場合は「削除維持（`git rm`）」で解決する。

@@ -10,8 +10,8 @@
 
 | ファイル / 項目 | 現状の確認結果 | PhotoOrb への影響 |
 | --- | --- | --- |
-| [CMakeLists.txt](../../examples/esp-idf/03_esp-brookesia/CMakeLists.txt) | `project(esp-brookesia)` 標準ボイラープレートのみ | **最小変更**: `set(EXCLUDE_COMPONENTS brookesia_app_squareline_demo)` を 1 行追加しサンプルを除外 |
-| [components/brookesia_app_squareline_demo](../../examples/esp-idf/03_esp-brookesia/components/brookesia_app_squareline_demo) | ソース・画像アセット計約 **1.66 MB (1,656,472 B)**、`WHOLE_ARCHIVE` 自動登録 | ファイルは無改変のまま `EXCLUDE_COMPONENTS` でビルド・ランチャーから除外 |
+| [CMakeLists.txt](../../examples/esp-idf/03_esp-brookesia/CMakeLists.txt) | `project(esp-brookesia)` 標準ボイラープレートのみ | **無改変維持**: `brookesia_app_squareline_demo` 削除に伴い `EXCLUDE_COMPONENTS` 指定不要 |
+| `components/brookesia_app_squareline_demo` | ソース・画像アセット計約 **1.66 MB (1,656,472 B)**、`WHOLE_ARCHIVE` 自動登録 | **削除済み**: 不要なサンプルアプリのためディレクトリごと削除し、ランチャーから除外 |
 | [partitions.csv](../../examples/esp-idf/03_esp-brookesia/partitions.csv) | `nvs` (`0x6000`), `phy_init` (`0x1000`), `factory` (`4M`) | **要変更**: `factory` を `6M` へ拡張し、`storage` (`24M`, `littlefs`) を追加 |
 | 既存バイナリサイズ | `build/esp-brookesia.bin` = **2,670,608 bytes (約 2.55 MB)** | `Squareline` 除外で大幅削減される一方、Wi-Fi/HTTP/LittleFS 追加のため `factory = 6M` へ拡張 |
 | [sdkconfig.defaults](../../examples/esp-idf/03_esp-brookesia/sdkconfig.defaults) | 32MB QIO Flash, 8MB Octal PSRAM (80MHz), `SPIRAM_XIP_FROM_PSRAM=y`, `SPIRAM_MALLOC_ALWAYSINTERNAL=4096`, `LV_COLOR_DEPTH=16` (RGB565), `LV_FONT_MONTSERRAT_*` (8..44) | 最小限の追記（`SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` 等）を計画 |
@@ -180,13 +180,12 @@ sequenceDiagram
 
 ```text
 examples/esp-idf/03_esp-brookesia/
-├── CMakeLists.txt                          # [最小変更] EXCLUDE_COMPONENTS で Squareline を除外
+├── CMakeLists.txt                          # [無改変] 標準 ESP-IDF プロジェクト定義
 ├── partitions.csv                          # [最小変更] factory=6M, storage=24M (littlefs)
 ├── sdkconfig.defaults                      # [最小変更] SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y 等
 ├── main/
 │   └── main.cpp                            # [最小変更] 円形 Stylesheet 適用＋ステータス更新開始フックのみ
 └── components/
-    ├── brookesia_app_squareline_demo/      # [無改変] EXCLUDE_COMPONENTS によりビルド対象外
     ├── photo_orb_sys/                      # [新規追加] 円形 Stylesheet・AXP2101 監視・Wi-Fi/設定同期
     ├── brookesia_app_settings/             # [新規追加] Setting アプリ (v1 軽量実用セット)
     └── brookesia_app_photo_orb/            # [新規追加] PhotoOrb 独立コンポーネント
@@ -249,16 +248,12 @@ stateDiagram-v2
 
 ## 7. 上部ステータスバー（466×466 円形対策）・Setting アプリ・共存アーキテクチャ
 
-### 7.1 既存サンプルアプリ除外 (`EXCLUDE_COMPONENTS`)
+### 7.1 既存サンプルアプリ削除（`brookesia_app_squareline_demo`）
 
-`examples/esp-idf/03_esp-brookesia/CMakeLists.txt` の `project(esp-brookesia)` より前に以下を追記する:
+不要な `examples/esp-idf/03_esp-brookesia/components/brookesia_app_squareline_demo/` はディレクトリごと削除する。
 
-```cmake
-set(EXCLUDE_COMPONENTS brookesia_app_squareline_demo)
-```
-
-- ESP-IDF ビルドシステムはコンポーネントディレクトリが存在しても `EXCLUDE_COMPONENTS` 指定されたコンポーネントをリンク対象から外すため、`WHOLE_ARCHIVE` による `SquarelineDemo` 自動登録が走らず、ランチャーからも完全に消える。
-- `components/brookesia_app_squareline_demo/` 自体は一切削除・変更しないため、Waveshare 公式 upstream マージ時のコンフリクトが発生しない。
+- コンポーネント自体が存在しないため `examples/esp-idf/03_esp-brookesia/CMakeLists.txt` へ `EXCLUDE_COMPONENTS` を書く必要はなく、`CMakeLists.txt` は upstream 標準のまま維持できる。
+- `WHOLE_ARCHIVE` による `SquarelineDemo` の自動登録も発生せず、ランチャーには `PhotoOrb` と `Setting` のみが表示される。
 
 ### 7.2 466×466 円形ステータスバー幾何解析とクリップ対策
 
