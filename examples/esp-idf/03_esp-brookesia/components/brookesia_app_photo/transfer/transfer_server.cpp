@@ -210,11 +210,24 @@ bool TransferServer::start(NotifyCb on_state_changed, NotifyCb on_stop_requested
         return false;
     }
 
+    // Advertise RFC 8910 DHCP Option 114 (Captive Portal API URI) so iOS 14+ immediately opens CNA
+    {
+        static char s_capport_uri[] = "http://192.168.4.1/capport";
+        esp_netif_dhcps_stop(_ap_netif);
+        esp_err_t opt_ret = esp_netif_dhcps_option(
+            _ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI,
+            s_capport_uri, std::strlen(s_capport_uri));
+        if (opt_ret != ESP_OK) {
+            ESP_LOGW(TAG, "DHCP Option 114 set failed: %s", esp_err_to_name(opt_ret));
+        }
+        esp_netif_dhcps_start(_ap_netif);
+    }
+
     _auth.resetAndStart();
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.uri_match_fn = httpd_uri_match_wildcard;
-    hcfg.max_uri_handlers = 16;
+    hcfg.max_uri_handlers = 20;
     hcfg.stack_size = 8192;
     hcfg.lru_purge_enable = true;
 
@@ -228,6 +241,13 @@ bool TransferServer::start(NotifyCb on_state_changed, NotifyCb on_stop_requested
 
     const httpd_uri_t uris[] = {
         { .uri = "/", .method = HTTP_GET, .handler = handleRoot, .user_ctx = this },
+        { .uri = "/capport", .method = HTTP_GET, .handler = handleCapportApi, .user_ctx = this },
+        { .uri = "/hotspot-detect.html", .method = HTTP_GET, .handler = handleCaptiveProbe, .user_ctx = this },
+        { .uri = "/library/test/success.html", .method = HTTP_GET, .handler = handleCaptiveProbe, .user_ctx = this },
+        { .uri = "/generate_204", .method = HTTP_GET, .handler = handleCaptiveProbe, .user_ctx = this },
+        { .uri = "/gen_204", .method = HTTP_GET, .handler = handleCaptiveProbe, .user_ctx = this },
+        { .uri = "/connecttest.txt", .method = HTTP_GET, .handler = handleCaptiveProbe, .user_ctx = this },
+        { .uri = "/ncsi.txt", .method = HTTP_GET, .handler = handleCaptiveProbe, .user_ctx = this },
         { .uri = "/api/status", .method = HTTP_GET, .handler = handleStatus, .user_ctx = this },
         { .uri = "/api/auth", .method = HTTP_POST, .handler = handleAuth, .user_ctx = this },
         { .uri = "/api/photos", .method = HTTP_GET, .handler = handleListPhotos, .user_ctx = this },
@@ -375,6 +395,14 @@ bool TransferServer::checkAuthHeader(httpd_req_t *req)
 
 esp_err_t TransferServer::handleRoot(httpd_req_t *req)
 {
+    // Force 302 redirect when accessed via any captive-portal probe host (e.g. Host: captive.apple.com)
+    char host[96] = {};
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK && host[0] != '\0') {
+        if (std::strcmp(host, "192.168.4.1") != 0 && std::strcmp(host, "192.168.4.1:80") != 0) {
+            return handleCaptiveProbe(req);
+        }
+    }
+
     const size_t gz_len = static_cast<size_t>(_binary_uploader_html_gz_end - _binary_uploader_html_gz_start);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
@@ -772,17 +800,37 @@ esp_err_t TransferServer::handleStopTransfer(httpd_req_t *req)
     return res;
 }
 
+esp_err_t TransferServer::handleCapportApi(httpd_req_t *req)
+{
+    ESP_LOGI(TAG, "RFC 8908 /capport queried");
+    httpd_resp_set_status(req, "200 OK");
+    httpd_resp_set_type(req, "application/captive+json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, private");
+    static const char kCapportJson[] =
+        "{\"captive\":true,\"user-portal-url\":\"http://192.168.4.1/\"}";
+    return httpd_resp_send(req, kCapportJson, HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t TransferServer::handleCaptiveProbe(httpd_req_t *req)
+{
+    ESP_LOGI(TAG, "Captive probe: %s", req ? req->uri : "");
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
+    static const char kBody[] =
+        "<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=http://192.168.4.1/\"></head>"
+        "<body>Redirecting to <a href=\"http://192.168.4.1/\">http://192.168.4.1/</a></body></html>";
+    return httpd_resp_send(req, kBody, HTTPD_RESP_USE_STRLEN);
+}
+
 esp_err_t TransferServer::handleCaptiveRedirect(httpd_req_t *req, httpd_err_code_t err)
 {
     (void)err;
     if (req && std::strncmp(req->uri, "/api/", 5) == 0) {
         return sendJson(req, "404 Not Found", "{\"error\":\"not_found\"}");
     }
-    httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_type(req, "text/plain");
-    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, "Redirecting to http://192.168.4.1/", HTTPD_RESP_USE_STRLEN);
+    return handleCaptiveProbe(req);
 }
 
 void TransferServer::dnsServerTask(void *arg)
@@ -841,27 +889,34 @@ void TransferServer::dnsServerTask(void *arg)
         }
 
         const int q_end = pos + 5;
-        pkt[2] = 0x81; // Response, Recursion Desired
+        const uint16_t qtype = (static_cast<uint16_t>(pkt[pos + 1]) << 8) | pkt[pos + 2];
+        const bool want_a = (qtype == 1 || qtype == 255); // A or ANY; reply NODATA for AAAA/HTTPS/SVCB
+
+        pkt[2] = static_cast<uint8_t>(0x84 | (pkt[2] & 0x01)); // Response, Authoritative, preserve RD
         pkt[3] = 0x80; // Recursion Available, NOERROR
         pkt[4] = 0x00;
         pkt[5] = 0x01; // QDCOUNT = 1
         pkt[6] = 0x00;
-        pkt[7] = 0x01; // ANCOUNT = 1
+        pkt[7] = want_a ? 0x01 : 0x00; // ANCOUNT = 1 for A/ANY, 0 (NODATA) for AAAA/HTTPS
         pkt[8] = 0x00;
         pkt[9] = 0x00;
         pkt[10] = 0x00;
         pkt[11] = 0x00;
 
-        static const uint8_t kAns[16] = {
-            0xC0, 0x0C,             // Name pointer to offset 12
-            0x00, 0x01,             // Type A
-            0x00, 0x01,             // Class IN
-            0x00, 0x00, 0x00, 0x3C, // TTL 60s
-            0x00, 0x04,             // RDLENGTH 4
-            192, 168, 4, 1          // 192.168.4.1
-        };
-        std::memcpy(pkt + q_end, kAns, sizeof(kAns));
-        sendto(sock, pkt, static_cast<size_t>(q_end + 16), 0, reinterpret_cast<struct sockaddr *>(&cli), cli_len);
+        if (want_a) {
+            static const uint8_t kAns[16] = {
+                0xC0, 0x0C,             // Name pointer to offset 12
+                0x00, 0x01,             // Type A
+                0x00, 0x01,             // Class IN
+                0x00, 0x00, 0x00, 0x3C, // TTL 60s
+                0x00, 0x04,             // RDLENGTH 4
+                192, 168, 4, 1          // 192.168.4.1
+            };
+            std::memcpy(pkt + q_end, kAns, sizeof(kAns));
+            sendto(sock, pkt, static_cast<size_t>(q_end + 16), 0, reinterpret_cast<struct sockaddr *>(&cli), cli_len);
+        } else {
+            sendto(sock, pkt, static_cast<size_t>(q_end), 0, reinterpret_cast<struct sockaddr *>(&cli), cli_len);
+        }
     }
 
     close(sock);

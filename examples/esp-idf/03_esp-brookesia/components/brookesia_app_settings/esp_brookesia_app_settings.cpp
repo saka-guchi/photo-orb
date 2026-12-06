@@ -93,7 +93,7 @@ lv_obj_t *createGridTile(lv_obj_t *parent, const char *icon_utf8, const char *me
     lv_label_set_text(val, "--");
     lv_obj_set_width(val, LV_PCT(100));
     lv_label_set_long_mode(val, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(val, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(val, &orb_font_jp_16, 0);
     lv_obj_set_style_text_color(val, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
     if (out_val) *out_val = val;
 
@@ -101,7 +101,7 @@ lv_obj_t *createGridTile(lv_obj_t *parent, const char *icon_utf8, const char *me
     lv_label_set_text(meta, meta_txt);
     lv_obj_set_width(meta, LV_PCT(100));
     lv_label_set_long_mode(meta, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(meta, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(meta, &orb_font_jp_12, 0);
     lv_obj_set_style_text_color(meta, lv_color_hex(orb_ui::COL_TEXT_META), 0);
     if (out_meta) *out_meta = meta;
 
@@ -151,7 +151,7 @@ lv_obj_t *createDetailCard(lv_obj_t *parent, const char *icon_utf8, const char *
 
     lv_obj_t *lbl = lv_label_create(hdr);
     lv_label_set_text(lbl, title_txt);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(lbl, &orb_font_jp_12, 0);
     lv_obj_set_style_text_color(lbl, lv_color_hex(orb_ui::COL_TEXT_META), 0);
 
     return card;
@@ -209,7 +209,7 @@ bool SettingsApp::run(void)
         [](lv_event_t *e) {
             auto *self = static_cast<SettingsApp *>(lv_event_get_user_data(e));
             if (self) self->openBrightnessModal();
-        }, this, &_tile_bright_val);
+        }, this, &_tile_bright_val, &_tile_bright_meta);
 
     createGridTile(
         panel, ORB_ICON_CLOCK, "Clock",
@@ -219,11 +219,18 @@ bool SettingsApp::run(void)
         }, this, &_tile_clock_val, &_tile_clock_meta);
 
     createGridTile(
+        panel, ORB_ICON_GLOBE, "Language",
+        [](lv_event_t *e) {
+            auto *self = static_cast<SettingsApp *>(lv_event_get_user_data(e));
+            if (self) self->openLanguageModal();
+        }, this, &_tile_lang_val, &_tile_lang_meta);
+
+    createGridTile(
         panel, ORB_ICON_MOON, "Sleep",
         [](lv_event_t *e) {
             auto *self = static_cast<SettingsApp *>(lv_event_get_user_data(e));
             if (self) self->openSleepModal();
-        }, this, &_tile_sleep_val);
+        }, this, &_tile_sleep_val, &_tile_sleep_meta);
 
     createGridTile(
         panel, ORB_ICON_BATTERY, "Battery",
@@ -237,7 +244,7 @@ bool SettingsApp::run(void)
         [](lv_event_t *e) {
             auto *self = static_cast<SettingsApp *>(lv_event_get_user_data(e));
             if (self) self->showView(ViewId::MODAL_WIFI);
-        }, this, &_tile_wifi_val);
+        }, this, &_tile_wifi_val, &_tile_wifi_meta);
 
     createGridTile(
         panel, ORB_ICON_HARD_DRIVE, "Storage",
@@ -521,11 +528,74 @@ bool SettingsApp::run(void)
     lv_obj_set_style_text_font(_lbl_modal_storage_spec, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(_lbl_modal_storage_spec, lv_color_hex(orb_ui::COL_TEXT_SPEC), 0);
     lv_obj_t *lbl_fw = lv_label_create(st_card);
-    lv_label_set_text_fmt(lbl_fw, "Orb v1.0 | IDF %s", IDF_VER);
-    lv_obj_set_style_text_font(lbl_fw, &lv_font_montserrat_12, 0);
+    lv_label_set_text_fmt(lbl_fw, "Orb v2.0 | IDF %s", IDF_VER);
+    lv_obj_set_style_text_font(lbl_fw, &orb_font_jp_12, 0);
     lv_obj_set_style_text_color(lbl_fw, lv_color_hex(orb_ui::COL_TEXT_META), 0);
     addDetailBackBtn(_view_modal_storage);
 
+    // =========================================================================
+    // 8. MODAL_LANGUAGE (JA / EN + x / check)
+    // =========================================================================
+    _view_modal_lang = createViewRoot(scr, va_w, va_h);
+
+    lv_obj_t *lg_hdr = lv_obj_create(_view_modal_lang);
+    lv_obj_set_size(lg_hdr, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(lg_hdr, LV_ALIGN_TOP_MID, 0, 26);
+    orb_ui::styleFlatContainer(lg_hdr, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(lg_hdr, 8, 0);
+    lv_obj_set_flex_flow(lg_hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(lg_hdr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *ic_lg = lv_label_create(lg_hdr);
+    lv_label_set_text(ic_lg, ORB_ICON_GLOBE);
+    lv_obj_set_style_text_font(ic_lg, &orb_font_icons_16, 0);
+    lv_obj_set_style_text_color(ic_lg, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+
+    _lbl_modal_lang_hdr = lv_label_create(lg_hdr);
+    lv_label_set_text(_lbl_modal_lang_hdr, orb_sys::tr("言語", "LANGUAGE"));
+    lv_obj_set_style_text_font(_lbl_modal_lang_hdr, &orb_font_jp_12, 0);
+    lv_obj_set_style_text_color(_lbl_modal_lang_hdr, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+
+    lv_obj_t *lg_row = lv_obj_create(_view_modal_lang);
+    lv_obj_set_size(lg_row, 294, LV_SIZE_CONTENT);
+    lv_obj_align(lg_row, LV_ALIGN_CENTER, 0, -14);
+    orb_ui::styleFlatContainer(lg_row, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(lg_row, 14, 0);
+    lv_obj_set_flex_flow(lg_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(lg_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    static const char *kLangLabels[2] = {"日本語", "English"};
+    for (int i = 0; i < 2; ++i) {
+        _btn_lang_opts[i] = orb_ui::makeCapsuleBtn(
+            lg_row, 140, 52, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+            nullptr, kLangLabels[i], &orb_font_jp_16, orb_ui::COL_TEXT_PRIMARY,
+            [](lv_event_t *e) {
+                auto *self = static_cast<SettingsApp *>(lv_event_get_user_data(e));
+                lv_obj_t *btn = static_cast<lv_obj_t *>(lv_event_get_target(e));
+                if (!self) return;
+                const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
+                self->_draft_lang = (idx == 1) ? orb_sys::Language::EN : orb_sys::Language::JA;
+                self->updateLanguageModalButtons();
+            }, this);
+        lv_obj_set_user_data(_btn_lang_opts[i], reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+    }
+
+    addModalConfirmRow(
+        _view_modal_lang,
+        [](lv_event_t *e) {
+            auto *self = static_cast<SettingsApp *>(lv_event_get_user_data(e));
+            if (self) self->showView(ViewId::LIST);
+        },
+        [](lv_event_t *e) {
+            auto *self = static_cast<SettingsApp *>(lv_event_get_user_data(e));
+            if (!self) return;
+            orb_sys::setLanguage(self->_draft_lang);
+            self->updateLanguageLabels();
+            self->updateDynamicLabels();
+            self->showView(ViewId::LIST);
+        }, this);
+
+    updateLanguageLabels();
     updateDynamicLabels();
     showView(ViewId::LIST);
     _refresh_timer = lv_timer_create(onRefreshTimer, 1000, this);
@@ -547,6 +617,7 @@ void SettingsApp::showView(ViewId view)
     setHidden(_view_modal_bright, view != ViewId::MODAL_BRIGHTNESS);
     setHidden(_view_modal_clock, view != ViewId::MODAL_CLOCK);
     setHidden(_view_modal_sleep, view != ViewId::MODAL_SLEEP);
+    setHidden(_view_modal_lang, view != ViewId::MODAL_LANGUAGE);
     setHidden(_view_modal_batt, view != ViewId::MODAL_BATTERY);
     setHidden(_view_modal_wifi, view != ViewId::MODAL_WIFI);
     setHidden(_view_modal_storage, view != ViewId::MODAL_STORAGE);
@@ -557,6 +628,7 @@ void SettingsApp::showView(ViewId view)
     case ViewId::MODAL_BRIGHTNESS: active = _view_modal_bright; break;
     case ViewId::MODAL_CLOCK:      active = _view_modal_clock; break;
     case ViewId::MODAL_SLEEP:      active = _view_modal_sleep; break;
+    case ViewId::MODAL_LANGUAGE:   active = _view_modal_lang; break;
     case ViewId::MODAL_BATTERY:    active = _view_modal_batt; break;
     case ViewId::MODAL_WIFI:       active = _view_modal_wifi; break;
     case ViewId::MODAL_STORAGE:    active = _view_modal_storage; break;
@@ -594,6 +666,38 @@ void SettingsApp::openSleepModal(void)
     _draft_sleep_sec = orb_sys::getScreenSleepSec();
     updateSleepModalButtons();
     showView(ViewId::MODAL_SLEEP);
+}
+
+void SettingsApp::openLanguageModal(void)
+{
+    _draft_lang = orb_sys::getLanguage();
+    updateLanguageModalButtons();
+    showView(ViewId::MODAL_LANGUAGE);
+}
+
+void SettingsApp::updateLanguageModalButtons(void)
+{
+    for (int i = 0; i < 2; ++i) {
+        if (!_btn_lang_opts[i]) continue;
+        const bool sel = ((i == 0 && _draft_lang == orb_sys::Language::JA) ||
+                          (i == 1 && _draft_lang == orb_sys::Language::EN));
+        lv_obj_set_style_bg_color(
+            _btn_lang_opts[i],
+            lv_color_hex(sel ? orb_ui::COL_ACCENT : orb_ui::COL_SURFACE_ALT), 0);
+        lv_obj_set_style_bg_color(
+            _btn_lang_opts[i],
+            lv_color_hex(sel ? orb_ui::COL_ACCENT_PRESSED : orb_ui::COL_SURFACE_PRESSED), LV_STATE_PRESSED);
+    }
+}
+
+void SettingsApp::updateLanguageLabels(void)
+{
+    if (_tile_bright_meta) lv_label_set_text(_tile_bright_meta, orb_sys::tr("画面輝度", "Brightness"));
+    if (_tile_sleep_meta) lv_label_set_text(_tile_sleep_meta, orb_sys::tr("スリープ", "Sleep"));
+    if (_tile_lang_meta) lv_label_set_text(_tile_lang_meta, orb_sys::tr("言語", "Language"));
+    if (_tile_lang_val) lv_label_set_text(_tile_lang_val, orb_sys::getLanguage() == orb_sys::Language::JA ? "日本語" : "English");
+    if (_tile_wifi_meta) lv_label_set_text(_tile_wifi_meta, "Wi-Fi");
+    if (_lbl_modal_lang_hdr) lv_label_set_text(_lbl_modal_lang_hdr, orb_sys::tr("言語", "LANGUAGE"));
 }
 
 void SettingsApp::updateClockModalLabels(void)
@@ -693,8 +797,14 @@ void SettingsApp::updateDynamicLabels(void)
             lv_label_set_text_fmt(_tile_clock_val, "%02d:%02d %s", h12, ti.tm_min, pm ? "PM" : "AM");
         }
         if (_tile_clock_meta) {
-            lv_label_set_text(_tile_clock_meta, is_24 ? "Clock " ORB_BULLET " 24h" : "Clock " ORB_BULLET " 12h");
+            lv_label_set_text(_tile_clock_meta,
+                is_24 ? orb_sys::tr("時計 " ORB_BULLET " 24h", "Clock " ORB_BULLET " 24h")
+                      : orb_sys::tr("時計 " ORB_BULLET " 12h", "Clock " ORB_BULLET " 12h"));
         }
+    }
+
+    if (_tile_lang_val) {
+        lv_label_set_text(_tile_lang_val, orb_sys::getLanguage() == orb_sys::Language::JA ? "日本語" : "English");
     }
 
     if (_tile_sleep_val) {
@@ -790,16 +900,22 @@ bool SettingsApp::close(void)
     _view_modal_bright = nullptr;
     _view_modal_clock = nullptr;
     _view_modal_sleep = nullptr;
+    _view_modal_lang = nullptr;
     _view_modal_batt = nullptr;
     _view_modal_wifi = nullptr;
     _view_modal_storage = nullptr;
     _tile_bright_val = nullptr;
+    _tile_bright_meta = nullptr;
     _tile_clock_val = nullptr;
     _tile_clock_meta = nullptr;
     _tile_sleep_val = nullptr;
+    _tile_sleep_meta = nullptr;
+    _tile_lang_val = nullptr;
+    _tile_lang_meta = nullptr;
     _tile_batt_val = nullptr;
     _tile_batt_meta = nullptr;
     _tile_wifi_val = nullptr;
+    _tile_wifi_meta = nullptr;
     _tile_storage_val = nullptr;
     _tile_storage_meta = nullptr;
     _lbl_modal_bright = nullptr;
@@ -810,6 +926,10 @@ bool SettingsApp::close(void)
     for (int i = 0; i < 4; ++i) {
         _btn_sleep_opts[i] = nullptr;
     }
+    for (int i = 0; i < 2; ++i) {
+        _btn_lang_opts[i] = nullptr;
+    }
+    _lbl_modal_lang_hdr = nullptr;
     _lbl_modal_batt_hero = nullptr;
     _lbl_modal_batt_spec = nullptr;
     _lbl_modal_wifi_title = nullptr;

@@ -8,7 +8,13 @@ namespace photo_app {
 namespace {
 
 constexpr size_t MAX_JPEG_BYTES = 262144;
-constexpr uint16_t TARGET_DIM = 466;
+constexpr uint16_t LEGACY_DIM = 466;
+constexpr uint16_t PARALLAX_DIM = 520;
+
+inline bool isSupportedDim(uint16_t w, uint16_t h)
+{
+    return (w == h) && (w == LEGACY_DIM || w == PARALLAX_DIM);
+}
 
 } // namespace
 
@@ -61,7 +67,7 @@ JpegCheckResult checkBaseline466JpegBuffer(const uint8_t *data, size_t len)
             }
             const uint16_t h = (static_cast<uint16_t>(data[idx + 3]) << 8) | data[idx + 4];
             const uint16_t w = (static_cast<uint16_t>(data[idx + 5]) << 8) | data[idx + 6];
-            if (w != TARGET_DIM || h != TARGET_DIM) {
+            if (!isSupportedDim(w, h)) {
                 return {false, "invalid_dimensions", w, h};
             }
             return {true, "ok", w, h};
@@ -148,7 +154,7 @@ JpegCheckResult checkBaseline466JpegFile(const char *path, size_t *out_size)
             const uint16_t h = (static_cast<uint16_t>(sof[1]) << 8) | sof[2];
             const uint16_t w = (static_cast<uint16_t>(sof[3]) << 8) | sof[4];
             std::fclose(f);
-            if (w != TARGET_DIM || h != TARGET_DIM) {
+            if (!isSupportedDim(w, h)) {
                 return {false, "invalid_dimensions", w, h};
             }
             return {true, "ok", w, h};

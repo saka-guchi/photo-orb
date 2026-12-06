@@ -25,6 +25,7 @@ constexpr const char *KEY_SLIDESHOW = "slideshow";
 constexpr const char *KEY_SLIDE_SEC = "slide_sec";
 constexpr const char *KEY_LAST_ID = "last_id";
 constexpr const char *KEY_NEXT_ID = "next_id";
+constexpr const char *KEY_MOTION_MODE = "mot_mode";
 
 orb_sys::StorageStats provideStatsToSys(void)
 {
@@ -637,6 +638,10 @@ AppPrefs PhotoStore::loadPrefs(void)
     if (nvs_get_str(h, KEY_LAST_ID, id_buf, &len) == ESP_OK) {
         p.last_id = id_buf;
     }
+    uint8_t mm = static_cast<uint8_t>(MotionMode::AUTO);
+    if (nvs_get_u8(h, KEY_MOTION_MODE, &mm) == ESP_OK && mm <= static_cast<uint8_t>(MotionMode::AUTO)) {
+        p.motion_mode = static_cast<MotionMode>(mm);
+    }
     nvs_close(h);
     return p;
 }
@@ -650,6 +655,7 @@ void PhotoStore::savePrefs(const AppPrefs &prefs)
     nvs_set_u8(h, KEY_SLIDESHOW, prefs.slideshow ? 1 : 0);
     nvs_set_u16(h, KEY_SLIDE_SEC, prefs.slide_sec);
     nvs_set_str(h, KEY_LAST_ID, prefs.last_id.c_str());
+    nvs_set_u8(h, KEY_MOTION_MODE, static_cast<uint8_t>(prefs.motion_mode));
     nvs_commit(h);
     nvs_close(h);
 }

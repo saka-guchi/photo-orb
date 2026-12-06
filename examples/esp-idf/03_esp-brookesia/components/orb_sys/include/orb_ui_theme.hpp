@@ -5,6 +5,8 @@
 LV_FONT_DECLARE(orb_font_hero_68);
 LV_FONT_DECLARE(orb_font_icons_22);
 LV_FONT_DECLARE(orb_font_icons_16);
+LV_FONT_DECLARE(orb_font_jp_12);
+LV_FONT_DECLARE(orb_font_jp_16);
 
 // Lucide-style monochrome icon UTF-8 codepoints (U+E900 .. U+E913)
 #define ORB_ICON_ARROW_LEFT  "\xEE\xA4\x80"
@@ -27,6 +29,8 @@ LV_FONT_DECLARE(orb_font_icons_16);
 #define ORB_ICON_HARD_DRIVE  "\xEE\xA4\x91"
 #define ORB_ICON_MINUS       "\xEE\xA4\x92"
 #define ORB_ICON_PLUS        "\xEE\xA4\x93"
+#define ORB_ICON_GLOBE       "\xEE\xA4\x94"
+#define ORB_ICON_COMPASS     "\xEE\xA4\x95"
 
 #define ORB_BULLET           "\xE2\x80\xA2"
 

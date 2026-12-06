@@ -108,7 +108,9 @@ bool PhotoDecoder::decodeFile(const char *jpg_path, lv_image_dsc_t &out_dsc)
 
     jpeg_dec_header_info_t hdr = {};
     jpeg_error_t err = jpeg_dec_parse_header(dec, &io, &hdr);
-    if (err != JPEG_ERR_OK || hdr.width != WIDTH || hdr.height != HEIGHT) {
+    const bool valid_dim = (hdr.width == hdr.height) &&
+                           (hdr.width == LEGACY_DIM || hdr.width == PARALLAX_DIM);
+    if (err != JPEG_ERR_OK || !valid_dim) {
         ESP_LOGW(TAG, "Header parse failed or bad dim (%ux%u, err=%d)", hdr.width, hdr.height, static_cast<int>(err));
         jpeg_dec_close(dec);
         return false;
@@ -129,15 +131,16 @@ bool PhotoDecoder::decodeFile(const char *jpg_path, lv_image_dsc_t &out_dsc)
         return false;
     }
 
+    const size_t img_bytes = static_cast<size_t>(hdr.width) * static_cast<size_t>(hdr.height) * 2;
     _active_slot = next_slot;
     out_dsc = {};
     out_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     out_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
     out_dsc.header.flags = 0;
-    out_dsc.header.w = WIDTH;
-    out_dsc.header.h = HEIGHT;
-    out_dsc.header.stride = WIDTH * 2;
-    out_dsc.data_size = FRAME_BYTES;
+    out_dsc.header.w = hdr.width;
+    out_dsc.header.h = hdr.height;
+    out_dsc.header.stride = hdr.width * 2;
+    out_dsc.data_size = img_bytes;
     out_dsc.data = dst;
     return true;
 }

@@ -43,6 +43,8 @@ private:
     static void onWifiEvent(void *arg, esp_event_base_t base, int32_t event_id, void *event_data);
     static void dnsServerTask(void *arg);
     static esp_err_t handleCaptiveRedirect(httpd_req_t *req, httpd_err_code_t err);
+    static esp_err_t handleCaptiveProbe(httpd_req_t *req);
+    static esp_err_t handleCapportApi(httpd_req_t *req);
 
     static esp_err_t handleRoot(httpd_req_t *req);
     static esp_err_t handleStatus(httpd_req_t *req);

@@ -265,14 +265,22 @@
     .orb-guide {
       pointer-events: none;
       position: absolute;
-      inset: 0;
+      inset: 5.1923%;
       border-radius: 50%;
-      border: 1.5px dashed rgba(118, 228, 196, 0.65);
-      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
-      display: none;
+      border: 1.5px dashed rgba(56, 189, 248, 0.88);
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.42);
+      display: block;
     }
 
-    .orb-guide.visible { display: block; }
+    .orb-frame:not(.circular-clip) .orb-guide {
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28);
+    }
+
+    .orb-margin-legend {
+      font-size: 11px;
+      color: var(--muted);
+      text-align: center;
+    }
 
     .controls-grid {
       display: grid;
@@ -381,6 +389,21 @@
     .gallery-meta { font-size: 12px; min-width: 0; }
     .gallery-meta .g-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .gallery-meta .g-sub { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .gallery-meta .g-memo { color: var(--accent); font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .gallery-inline {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .gallery-inline input[type="text"] {
+      flex: 1 1 160px;
+      padding: 6px 8px;
+      font-size: 13px;
+    }
 
     .meter {
       height: 8px;
@@ -422,6 +445,26 @@
       background: rgba(255, 107, 107, 0.14);
       border-color: rgba(255, 107, 107, 0.5);
     }
+    .cna-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      background: rgba(78, 161, 255, 0.1);
+      border: 1px solid rgba(78, 161, 255, 0.35);
+      font-size: 12px;
+      color: #d6e9ff;
+    }
+    .cna-banner code {
+      font-family: var(--mono);
+      background: rgba(0, 0, 0, 0.35);
+      padding: 1px 6px;
+      border-radius: 6px;
+      color: #fff;
+    }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -444,6 +487,12 @@
   </header>
 
   <main class="container">
+    <!-- iOS Captive Portal (CNA) Safari Notice -->
+    <section class="cna-banner auth-span" id="cnaBanner">
+      <span data-i18n="cnaHint">写真を選べない場合は Safari で http://192.168.4.1 を開いてください</span>
+      <button type="button" class="btn sm" id="btnCopyUrl" data-i18n="copyUrl">URLをコピー</button>
+    </section>
+
     <!-- Auth Card (placed first for mobile ease-of-use) -->
     <section class="card auth-span" id="authCard">
       <div id="authFormWrap" style="display:flex;flex-direction:column;gap:8px;">
@@ -487,9 +536,10 @@
 
         <div class="orb-stage-wrap">
           <div id="orbFrame" class="orb-frame circular-clip">
-            <canvas id="orbCanvas" width="466" height="466" class="empty"></canvas>
+            <canvas id="orbCanvas" width="520" height="520" class="empty"></canvas>
             <div id="orbGuide" class="orb-guide"></div>
           </div>
+          <div class="orb-margin-legend" data-i18n="parallaxGuide">点線内 466×466 が通常表示窓 / 外周 27px は傾き視差マージン（出力 520×520）</div>
           <div class="hint" data-i18n="gestureHint">ドラッグ移動・ピンチズーム・ダブルタップでリセット</div>
           <div class="hint" id="imageMetrics"></div>
         </div>
@@ -607,8 +657,8 @@
     (() => {
       "use strict";
 
-      const CANVAS_SIZE = 466;
-      const RADIUS = 233;
+      const CANVAS_SIZE = 520;
+      const RADIUS = 260;
       const MAX_JPEG_BYTES = 262144;
       const baseUrl = (location.protocol === "http:" || location.protocol === "https:")
         ? location.origin
@@ -673,7 +723,8 @@
       // ---------- i18n (Default: Japanese) ----------
       const I18N = {
         ja: {
-          subtitle: "466×466 円形 AMOLED",
+          subtitle: "520×520 視差対応 AMOLED",
+          parallaxGuide: "点線内 466×466 が通常表示窓 / 外周 27px は傾き視差マージン（出力 520×520）",
           authTitle: "パスコード認証",
           authLocked: "未認証",
           authOk: "認証済み",
@@ -730,7 +781,11 @@
           storageEmpty: "容量: --",
           editMemoBtn: "メモ編集",
           deleteBtn: "削除",
-          promptMemo: "ASCII メモを編集（最大 80 文字）:",
+          saveBtn: "保存",
+          cancelBtn: "キャンセル",
+          confirmDelBtn: "削除する",
+          actionFailed: "失敗しました ({status})",
+          promptMemo: "ASCII メモ（最大 80 文字）",
           noExifData: "Exif 情報なし",
           verifying: "認証中...",
           authSuccess: "有効期限 {sec} 秒",
@@ -745,9 +800,13 @@
           uploadFail: "アップロード失敗（{status}）: {detail}",
           uploadErr: "アップロードエラー: {msg}",
           stopRequested: "転送モードを終了しました。実機に写真が表示されます。",
+          cnaHint: "写真を選べない場合は Safari で http://192.168.4.1 を開いてください",
+          copyUrl: "URLをコピー",
+          copiedUrl: "コピー済",
         },
         en: {
-          subtitle: "466×466 Circular AMOLED",
+          subtitle: "520×520 Parallax AMOLED",
+          parallaxGuide: "Inner 466×466 = display window / outer 27px = tilt parallax margin (520×520 out)",
           authTitle: "Passcode Auth",
           authLocked: "Locked",
           authOk: "Authenticated",
@@ -804,7 +863,11 @@
           storageEmpty: "Storage: --",
           editMemoBtn: "Edit Memo",
           deleteBtn: "Delete",
-          promptMemo: "Edit ASCII memo (max 80 chars):",
+          saveBtn: "Save",
+          cancelBtn: "Cancel",
+          confirmDelBtn: "Confirm Delete",
+          actionFailed: "Failed ({status})",
+          promptMemo: "ASCII memo (max 80 chars)",
           noExifData: "No Exif Data",
           verifying: "Verifying...",
           authSuccess: "Expires in {sec}s",
@@ -819,6 +882,9 @@
           uploadFail: "Upload failed ({status}): {detail}",
           uploadErr: "Upload error: {msg}",
           stopRequested: "Transfer stopped. Your photos are now on PhotoOrb.",
+          cnaHint: "Can't select photos? Open http://192.168.4.1 in Safari",
+          copyUrl: "Copy URL",
+          copiedUrl: "Copied!",
         },
       };
 
@@ -1321,7 +1387,6 @@
 
       chkCirclePreview.addEventListener("change", () => {
         orbFrame.classList.toggle("circular-clip", chkCirclePreview.checked);
-        orbGuide.classList.toggle("visible", !chkCirclePreview.checked);
       });
 
       // Prevent browser native pinch/scroll while manipulating loaded photo on mobile
@@ -1675,35 +1740,142 @@
           title.textContent = `${item.id} — ${item.camera || "Photo"} (${(item.jpeg_bytes / 1024).toFixed(1)} KB)`;
           const sub = document.createElement("div");
           sub.className = "g-sub";
-          const stats = [item.focal_length, item.aperture, item.shutter, item.iso, item.memo].filter(Boolean).join(" · ");
+          const stats = [item.focal_length, item.aperture, item.shutter, item.iso].filter(Boolean).join(" · ");
           sub.textContent = stats || t("noExifData");
           metaDiv.append(title, sub);
+          if (item.memo) {
+            const memoEl = document.createElement("div");
+            memoEl.className = "g-memo";
+            memoEl.textContent = `Memo: ${item.memo}`;
+            metaDiv.appendChild(memoEl);
+          }
 
           const actions = document.createElement("div");
           actions.style.display = "flex";
           actions.style.gap = "6px";
 
+          const inlineBox = document.createElement("div");
+          inlineBox.className = "gallery-inline hidden";
+
           const btnEdit = document.createElement("button");
+          btnEdit.type = "button";
           btnEdit.className = "btn sm";
           btnEdit.textContent = t("editMemoBtn");
-          btnEdit.addEventListener("click", async () => {
-            const nextMemo = prompt(t("promptMemo"), item.memo || "");
-            if (nextMemo === null) return;
-            const res = await apiUpdateMeta(item.id, { memo: sanitizeAscii(nextMemo, 80) });
-            if (res.status === 200) await refreshGallery();
+          btnEdit.addEventListener("click", () => {
+            if (inlineBox.dataset.mode === "edit" && !inlineBox.classList.contains("hidden")) {
+              inlineBox.classList.add("hidden");
+              inlineBox.dataset.mode = "";
+              return;
+            }
+            inlineBox.dataset.mode = "edit";
+            inlineBox.innerHTML = "";
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.maxLength = 80;
+            inp.value = item.memo || "";
+            inp.placeholder = t("promptMemo");
+            const btnSave = document.createElement("button");
+            btnSave.type = "button";
+            btnSave.className = "btn primary sm";
+            btnSave.textContent = t("saveBtn");
+            const btnCancel = document.createElement("button");
+            btnCancel.type = "button";
+            btnCancel.className = "btn sm";
+            btnCancel.textContent = t("cancelBtn");
+            const errSpan = document.createElement("span");
+            errSpan.className = "warn-text";
+
+            const doSave = async () => {
+              btnSave.disabled = true;
+              errSpan.textContent = "";
+              try {
+                const res = await apiUpdateMeta(item.id, { memo: sanitizeAscii(inp.value, 80) });
+                if (res.status === 200) {
+                  await refreshGallery();
+                } else if (res.status === 401) {
+                  setSavedToken("");
+                  setAuthenticatedUi(false);
+                } else {
+                  errSpan.textContent = t("actionFailed", { status: res.status });
+                  btnSave.disabled = false;
+                }
+              } catch (err) {
+                errSpan.textContent = t("connErrMsg", { msg: err.message });
+                btnSave.disabled = false;
+              }
+            };
+            btnSave.addEventListener("click", doSave);
+            inp.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter") {
+                ev.preventDefault();
+                doSave();
+              }
+            });
+            btnCancel.addEventListener("click", () => {
+              inlineBox.classList.add("hidden");
+              inlineBox.dataset.mode = "";
+            });
+            inlineBox.append(inp, btnSave, btnCancel, errSpan);
+            inlineBox.classList.remove("hidden");
+            inp.focus();
           });
 
           const btnDel = document.createElement("button");
+          btnDel.type = "button";
           btnDel.className = "btn danger sm";
           btnDel.textContent = t("deleteBtn");
-          btnDel.addEventListener("click", async () => {
-            if (!confirm(t("confirmDelete"))) return;
-            const res = await apiDeletePhoto(item.id);
-            if (res.status === 200) await refreshGallery();
+          btnDel.addEventListener("click", () => {
+            if (inlineBox.dataset.mode === "del" && !inlineBox.classList.contains("hidden")) {
+              inlineBox.classList.add("hidden");
+              inlineBox.dataset.mode = "";
+              return;
+            }
+            inlineBox.dataset.mode = "del";
+            inlineBox.innerHTML = "";
+            const msg = document.createElement("span");
+            msg.className = "hint";
+            msg.style.flex = "1 1 140px";
+            msg.textContent = t("confirmDelete");
+            const btnOk = document.createElement("button");
+            btnOk.type = "button";
+            btnOk.className = "btn danger sm";
+            btnOk.textContent = t("confirmDelBtn");
+            const btnCancel = document.createElement("button");
+            btnCancel.type = "button";
+            btnCancel.className = "btn sm";
+            btnCancel.textContent = t("cancelBtn");
+            const errSpan = document.createElement("span");
+            errSpan.className = "warn-text";
+
+            btnOk.addEventListener("click", async () => {
+              btnOk.disabled = true;
+              errSpan.textContent = "";
+              try {
+                const res = await apiDeletePhoto(item.id);
+                if (res.status === 200) {
+                  await refreshGallery();
+                } else if (res.status === 401) {
+                  setSavedToken("");
+                  setAuthenticatedUi(false);
+                } else {
+                  errSpan.textContent = t("actionFailed", { status: res.status });
+                  btnOk.disabled = false;
+                }
+              } catch (err) {
+                errSpan.textContent = t("connErrMsg", { msg: err.message });
+                btnOk.disabled = false;
+              }
+            });
+            btnCancel.addEventListener("click", () => {
+              inlineBox.classList.add("hidden");
+              inlineBox.dataset.mode = "";
+            });
+            inlineBox.append(msg, btnOk, btnCancel, errSpan);
+            inlineBox.classList.remove("hidden");
           });
 
           actions.append(btnEdit, btnDel);
-          row.append(img, metaDiv, actions);
+          row.append(img, metaDiv, actions, inlineBox);
           galleryList.appendChild(row);
         }
       }
@@ -1805,6 +1977,42 @@
           authFeedback.textContent = t("connErrMsg", { msg: err.message });
         }
       });
+
+      const btnCopyUrl = document.getElementById("btnCopyUrl");
+      if (btnCopyUrl) {
+        let copyResetTimer = null;
+        btnCopyUrl.addEventListener("click", async () => {
+          const url = "http://192.168.4.1";
+          let copied = false;
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(url);
+              copied = true;
+            }
+          } catch {}
+          if (!copied) {
+            const ta = document.createElement("textarea");
+            ta.value = url;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            try {
+              copied = document.execCommand("copy");
+            } catch {}
+            document.body.removeChild(ta);
+          }
+          if (copied) {
+            btnCopyUrl.textContent = t("copiedUrl");
+            if (copyResetTimer) clearTimeout(copyResetTimer);
+            copyResetTimer = setTimeout(() => {
+              btnCopyUrl.textContent = t("copyUrl");
+            }, 2000);
+          }
+        });
+      }
 
       // ---------- Init ----------
       state.token = getSavedToken();

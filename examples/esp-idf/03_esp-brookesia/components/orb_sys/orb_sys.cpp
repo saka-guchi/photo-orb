@@ -7,6 +7,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "bsp/esp-bsp.h"
+#include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
@@ -18,6 +19,7 @@ namespace orb_sys {
 
 bool initAxp2101Monitor(void);
 BatteryInfo pollAxp2101Battery(void);
+void startImuService(void);
 
 namespace {
 
@@ -26,6 +28,7 @@ constexpr const char *NVS_NAMESPACE = "sys_cfg";
 constexpr const char *NVS_KEY_BRIGHTNESS = "bright";
 constexpr const char *NVS_KEY_CLOCK_24H = "clk24h";
 constexpr const char *NVS_KEY_SLEEP_SEC = "sleep_s";
+constexpr const char *NVS_KEY_LANG = "lang";
 
 using namespace esp_brookesia::gui;
 using namespace esp_brookesia::systems::phone;
@@ -109,6 +112,7 @@ Stylesheet buildRoundStylesheet(void)
 const Stylesheet s_round_stylesheet = buildRoundStylesheet();
 
 SemaphoreHandle_t s_mutex = nullptr;
+SemaphoreHandle_t s_i2c_mutex = nullptr;
 Phone *s_phone = nullptr;
 int s_brightness = 100;
 int s_preview_brightness = -1;
@@ -116,7 +120,14 @@ int s_applied_brightness = -1;
 uint16_t s_sleep_sec = 180;
 bool s_low_batt_dim = false;
 bool s_clock_24h = true;
+Language s_lang = Language::JA;
+bool s_manual_sleep = false;
+bool s_auto_sleeping = false;
 lv_obj_t *s_wake_shield = nullptr;
+lv_obj_t *s_manual_sleep_shield = nullptr;
+uint8_t s_boot_low_ticks = 0;
+uint8_t s_boot_high_ticks = 0;
+bool s_boot_latched = false;
 BatteryInfo s_battery = {
     .valid = false,
     .present = false,
@@ -136,6 +147,9 @@ void ensureMutex(void)
 {
     if (!s_mutex) {
         s_mutex = xSemaphoreCreateMutex();
+    }
+    if (!s_i2c_mutex) {
+        s_i2c_mutex = xSemaphoreCreateMutex();
     }
 }
 
@@ -160,6 +174,10 @@ void loadNvsSettings(void)
         if (sl == 0 || sl == 60 || sl == 180 || sl == 600) {
             s_sleep_sec = sl;
         }
+    }
+    uint8_t lg = 0;
+    if (nvs_get_u8(h, NVS_KEY_LANG, &lg) == ESP_OK) {
+        s_lang = (lg == 1) ? Language::EN : Language::JA;
     }
     nvs_close(h);
 }
@@ -186,6 +204,79 @@ void saveNvsU16(const char *key, uint16_t val)
     nvs_close(h);
 }
 
+void applyManualSleepState(bool sleep)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_manual_sleep = sleep;
+    s_auto_sleeping = false;
+    const int br = s_low_batt_dim ? std::min(s_brightness, 25) : s_brightness;
+    xSemaphoreGive(s_mutex);
+
+    lv_indev_t *indev = bsp_display_get_input_dev();
+    if (sleep) {
+        if (s_wake_shield) {
+            lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_manual_sleep_shield) {
+            lv_obj_clear_flag(s_manual_sleep_shield, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(s_manual_sleep_shield);
+        }
+        if (indev) {
+            lv_indev_enable(indev, false);
+        }
+        s_applied_brightness = 0;
+        bsp_display_brightness_set(0);
+        ESP_LOGI(TAG, "BOOT button: manual sleep ON");
+    } else {
+        if (s_manual_sleep_shield) {
+            lv_obj_add_flag(s_manual_sleep_shield, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_wake_shield) {
+            lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (indev) {
+            lv_indev_enable(indev, true);
+        }
+        lv_display_trigger_activity(nullptr);
+        s_applied_brightness = br;
+        bsp_display_brightness_set(br);
+        if (lv_obj_t *scr = lv_screen_active()) {
+            lv_obj_invalidate(scr);
+        }
+        ESP_LOGI(TAG, "BOOT button: manual sleep OFF (brightness=%d%%)", br);
+    }
+}
+
+void onBootButtonTimer(lv_timer_t *t)
+{
+    (void)t;
+    const bool pressed = (gpio_get_level(GPIO_NUM_0) == 0);
+    if (pressed) {
+        s_boot_high_ticks = 0;
+        if (s_boot_low_ticks < 255) {
+            s_boot_low_ticks++;
+        }
+        // 40ms debounce (2 x 20ms ticks) on falling edge
+        if (s_boot_low_ticks == 2 && !s_boot_latched) {
+            s_boot_latched = true;
+            ensureMutex();
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            const bool sleeping = s_manual_sleep || s_auto_sleeping;
+            xSemaphoreGive(s_mutex);
+            applyManualSleepState(!sleeping);
+        }
+    } else {
+        s_boot_low_ticks = 0;
+        if (s_boot_high_ticks < 255) {
+            s_boot_high_ticks++;
+        }
+        if (s_boot_high_ticks >= 2) {
+            s_boot_latched = false;
+        }
+    }
+}
+
 void onPowerSaveTimer(lv_timer_t *t)
 {
     (void)t;
@@ -196,9 +287,18 @@ void onPowerSaveTimer(lv_timer_t *t)
     const uint16_t sleep_sec = s_sleep_sec;
     const StatusBar::WifiState wifi = s_wifi_state;
     const BatteryInfo batt = s_battery;
+    const bool manual_sleep = s_manual_sleep;
     const bool low_batt = batt.valid && batt.present && !batt.charging && !batt.vbus_in && batt.percent <= 15;
     s_low_batt_dim = low_batt;
     xSemaphoreGive(s_mutex);
+
+    if (manual_sleep) {
+        if (s_applied_brightness != 0) {
+            s_applied_brightness = 0;
+            bsp_display_brightness_set(0);
+        }
+        return;
+    }
 
     if (preview_br >= 10) {
         if (preview_br != s_applied_brightness) {
@@ -223,6 +323,10 @@ void onPowerSaveTimer(lv_timer_t *t)
             target_br = std::min(base_br, 15);
         }
     }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_auto_sleeping = want_shield;
+    xSemaphoreGive(s_mutex);
 
     if (s_wake_shield) {
         const bool is_hidden = lv_obj_has_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
@@ -382,14 +486,56 @@ void startSystemServices(Phone &phone)
         lv_obj_add_event_cb(s_wake_shield, [](lv_event_t *e) {
             (void)e;
             lv_display_trigger_activity(nullptr);
+            ensureMutex();
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            s_auto_sleeping = false;
+            xSemaphoreGive(s_mutex);
             if (s_wake_shield) {
                 lv_obj_add_flag(s_wake_shield, LV_OBJ_FLAG_HIDDEN);
             }
         }, LV_EVENT_RELEASED, nullptr);
     }
 
-    lv_timer_create(onPowerSaveTimer, 500, nullptr);
+    if (!s_manual_sleep_shield) {
+        s_manual_sleep_shield = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(s_manual_sleep_shield, 466, 466);
+        lv_obj_set_pos(s_manual_sleep_shield, 0, 0);
+        lv_obj_set_style_bg_color(s_manual_sleep_shield, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(s_manual_sleep_shield, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(s_manual_sleep_shield, 0, 0);
+        lv_obj_set_style_pad_all(s_manual_sleep_shield, 0, 0);
+        lv_obj_clear_flag(s_manual_sleep_shield, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(s_manual_sleep_shield, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(s_manual_sleep_shield, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // Initialize BOOT button (GPIO 0, Active Low with internal pull-up) for global sleep toggle
+    gpio_config_t boot_cfg = {};
+    boot_cfg.pin_bit_mask = (1ULL << GPIO_NUM_0);
+    boot_cfg.mode = GPIO_MODE_INPUT;
+    boot_cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+    boot_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    boot_cfg.intr_type = GPIO_INTR_DISABLE;
+    gpio_config(&boot_cfg);
+
+    lv_timer_create(onBootButtonTimer, 20, nullptr);
+    lv_timer_create(onPowerSaveTimer, 150, nullptr);
     xTaskCreate(batteryMonitorTask, "orb_batt_mon", 3072, nullptr, 2, nullptr);
+    startImuService();
+}
+
+void lockSharedI2c(void)
+{
+    if (s_i2c_mutex) {
+        xSemaphoreTake(s_i2c_mutex, portMAX_DELAY);
+    }
+}
+
+void unlockSharedI2c(void)
+{
+    if (s_i2c_mutex) {
+        xSemaphoreGive(s_i2c_mutex);
+    }
 }
 
 int getBrightness(void)
@@ -466,6 +612,24 @@ void setScreenSleepSec(uint16_t sec)
     saveNvsU16(NVS_KEY_SLEEP_SEC, sec);
 }
 
+bool isManualSleepActive(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool val = s_manual_sleep;
+    xSemaphoreGive(s_mutex);
+    return val;
+}
+
+bool isDisplaySleeping(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool val = s_manual_sleep || s_auto_sleeping;
+    xSemaphoreGive(s_mutex);
+    return val;
+}
+
 bool isClock24h(void)
 {
     ensureMutex();
@@ -484,6 +648,25 @@ void setClock24h(bool use_24h)
 
     saveNvsU8(NVS_KEY_CLOCK_24H, use_24h ? 1 : 0);
     lv_async_call(asyncApplyStatusBar, nullptr);
+}
+
+Language getLanguage(void)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    Language val = s_lang;
+    xSemaphoreGive(s_mutex);
+    return val;
+}
+
+void setLanguage(Language lang)
+{
+    ensureMutex();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_lang = lang;
+    xSemaphoreGive(s_mutex);
+
+    saveNvsU8(NVS_KEY_LANG, lang == Language::EN ? 1 : 0);
 }
 
 BatteryInfo getBatteryInfo(void)

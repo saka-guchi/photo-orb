@@ -2,9 +2,12 @@ idf_component_register(
     SRCS
         "orb_sys.cpp"
         "axp2101_monitor.cpp"
+        "qmi8658_imu.cpp"
         "assets/orb_font_hero_68.c"
         "assets/orb_font_icons_22.c"
         "assets/orb_font_icons_16.c"
+        "assets/orb_font_jp_12.c"
+        "assets/orb_font_jp_16.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

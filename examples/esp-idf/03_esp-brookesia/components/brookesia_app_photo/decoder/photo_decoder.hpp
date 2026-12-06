@@ -8,8 +8,10 @@ namespace photo_app {
 
 class PhotoDecoder {
 public:
-    static constexpr uint16_t WIDTH = 466;
-    static constexpr uint16_t HEIGHT = 466;
+    static constexpr uint16_t LEGACY_DIM = 466;
+    static constexpr uint16_t PARALLAX_DIM = 520;
+    static constexpr uint16_t WIDTH = PARALLAX_DIM;
+    static constexpr uint16_t HEIGHT = PARALLAX_DIM;
     static constexpr size_t FRAME_BYTES = static_cast<size_t>(WIDTH) * HEIGHT * 2;
     static constexpr size_t MAX_JPEG_BYTES = 262144;
 

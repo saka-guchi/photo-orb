@@ -24,8 +24,9 @@
   - 解像度 `466 × 466`、`LV_COLOR_DEPTH = 16`（RGB565）。
   - `rounder_event_cb` により描画領域が常に **2px 境界（偶数始点・奇数終点）** に丸められる。466 は偶数のため全画面描画（`0..465`）は境界丸めと完全整合する。
   - `esp_lv_adapter` 描画バッファは PSRAM 上のダブルバッファ（`buffer_height = 50`, `466 × 50 × 2 × 2 = 93,200 bytes` ≈ `91.0 KiB`）。
-- **入力・ハードウェア能力 (`esp32_s3_touch_amoled_1_75c.h`)**:
-  - `BSP_CAPS_SDCARD = 0`、`BSP_CAPS_BUTTONS = 0`（CST9217 I2C タッチ専用）。
+- **入力・ハードウェア能力 (`esp32_s3_touch_amoled_1_75c.h` / `orb_sys`)**:
+  - `BSP_CAPS_SDCARD = 0`、`BSP_CAPS_BUTTONS = 0`（タッチ操作は CST9217 I2C タッチ専用）。
+  - **BOOT ボタン（GPIO 0、内部プルアップ・Active Low）短押し**: `orb_sys` が全画面共通で 40ms デバウンス監視し、**ディスプレイのスリープ ON / OFF**（`manual_sleep`）をトグルする。スリープ ON 時は AMOLED 輝度 0＋純黒遮蔽＋LVGL タッチ入力無効化＋スライドショー/IMU タイマー一時停止を行い、再押下時に設定輝度へ復帰・画面再描画・無操作スリープタイマーリセットを行う（自動スリープ中の押下時は復帰動作）。
 - **Brookesia ナビゲーションバー / ジェスチャー (`esp_brookesia_phone_manager.cpp`)**:
   - `Manager::processGestureScreenChange()` はアプリの `flags.enable_navigation_gesture == 1` のとき画面下端にインジケータバーを表示する。
   - 完全枠なし 466×466 表示のため、PhotoOrb では `App::Config` で `enable_navigation_gesture = 0`、かつ `status_bar_visual_mode = StatusBar::VisualMode::HIDE`、`navigation_bar_visual_mode = NavigationBar::VisualMode::HIDE` を指定する。
@@ -77,12 +78,13 @@ storage,  data, littlefs, 0x610000, 0x1800000,
 | 生 RGB565 | 434 KB 固定 | デコード不要 | Flash 消費が約 7 倍（約 50 枚しか入らない） | 不採用 |
 | LVGL FS + `esp_lv_decoder` | 40〜90 KB | LVGL キャッシュ設定変更要 | JPEG バッファ寿命をアプリ側で制御しづらい | 不採用 |
 
-#### `esp_new_jpeg` の 466×466 利用上の制約と設計
+#### `esp_new_jpeg` の `520×520` / `466×466` 利用上の制約と設計
 
 [esp_jpeg_dec.h](../../examples/esp-idf/03_esp-brookesia/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_dec.h) の仕様より:
-- `466` は `8` の倍数ではないため、**`scale = {0, 0}`、`clipper = {0, 0}`、`rotate = JPEG_ROTATE_0D`、`block_enable = false`** でフルフレームデコードを行う（この条件なら任意解像度に対応）。
+- `520` / `466` ともに **`scale = {0, 0}`、`clipper = {0, 0}`、`rotate = JPEG_ROTATE_0D`、`block_enable = false`** でフルフレームデコードを行う。
 - `output_type = JPEG_PIXEL_FORMAT_RGB565_LE` を指定し、LVGL 9 (`LV_COLOR_FORMAT_RGB565`) と色変換なしで一致させる。
-- 出力バッファ `outbuf`（サイズ `466 × 466 × 2 = 434,312 bytes ≈ 424.1 KiB`）は **16 バイトアライン必須** のため、PSRAM 上に `heap_caps_aligned_alloc(16, 434312, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)`（または `jpeg_calloc_align` 相当）で確保する。
+- 出力バッファ `outbuf`（最大 `520 × 520 × 2 = 540,800 bytes ≈ 528.1 KiB`、`466×466` 後方互換時は先頭 `434,312 bytes` を使用）は **16 バイトアライン必須** のため、PSRAM 上に `heap_caps_aligned_alloc(16, 540800, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)` で 2 スロット確保する。
+- 視差 ON 時（`520×520` 画像）は `lv_image_set_offset_x/y` で `-27..+27 px`（中央基準 `-27 + dx`）をスライド描画し、`466×466` 画像は自動で中央 `(0, 0)` 表示へフォールバックする。水平維持（Portal）時は `lv_image_set_rotation`（アンチエイリアス OFF・`1.5°` デッドバンド＋描画間引き）で重力ロール角 `-θ` を適用する。
 
 ### 3.2 PSRAM (8 MB) & 内部 SRAM メモリ予算
 
@@ -93,7 +95,7 @@ storage,  data, littlefs, 0x610000, 0x1800000,
 | XIP (Instruction + Rodata in PSRAM) | ブート時 | ~1,800 KB | `CONFIG_SPIRAM_FETCH_INSTRUCTIONS/RODATA=y` |
 | LVGL タスクスタック + BSP ダブルバッファ | ブート時 | ~134 KB | 40 KB スタック + 93.2 KB (50 行×2) |
 | Brookesia コア・ランチャー資産 | 常駐 | ~600 KB | ランチャーアイコン・スナップショット等 |
-| **PhotoOrb RGB565 フレームバッファ × 2 スロット** | **`run()` 時のみ** | **849 KB** | `434,312 B × 2`（表示用＋先読み/切替用）。`close()` で即解放 |
+| **PhotoOrb RGB565 フレームバッファ × 2 スロット** | **`run()` 時のみ** | **1,056 KB** | `540,800 B × 2`（`520×520` 視差マージン対応、`466×466` 後方互換）。`close()` で即解放 |
 | **JPEG ファイル読み込み一時バッファ** | **デコード時のみ** | **最大 256 KB** | PSRAM 上で都度または単一再利用（`close()` で即解放） |
 | `esp_new_jpeg` デコーダワーク領域 | デコード時のみ | ~32 KB | デコード完了直後に `jpeg_dec_close()` で解放 |
 | Wi-Fi / LWIP 動的バッファ（転送モード時） | AP 起動時 | ~120〜200 KB | `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` を有効化 |
@@ -102,7 +104,7 @@ storage,  data, littlefs, 0x610000, 0x1800000,
 #### 内部 SRAM 保護ルール
 
 - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 4096` のため、`> 4 KB` の `malloc` は自動的に PSRAM へ流れるが、明示的バッファ確保は必ず `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` を使用する。
-- LittleFS / HTTP 受信のチャンクバッファ（例: `4096 B`）も、DMA 不要なものは PSRAM または小サイズ固定スタック/ヒープに抑え、内部 SRAM 枯渇（Wi-Fi/TLS/DMA 失敗）を防ぐ。
+- `orb_sys` コンポーネントに **QMI8658 6 軸 IMU 共通サービス (`qmi8658_imu.cpp`)** を配置し、AXP2101 監視と共有 I2C バス（`bsp_i2c_get_handle()`, QMI8658 アドレス `0x6B`）を共通 Mutex で排他保護しながら 50Hz で加速度・角速度を取得する。相補フィルタ（`α = 0.96`）、姿勢判定（平置き `|az| > 0.85g` vs 垂直/吊り下げ `hypot(ax, ay) > 0.70g`）、伏せ置き即スリープ（`az < -0.85g` 300ms 継続）、ダブルノック検知（120〜400ms）、手首ひねり検知（`|gz| > 180°/s` 往復）を集約し、Photo アプリ等へスレッドセーフに提供する。
 
 ---
 

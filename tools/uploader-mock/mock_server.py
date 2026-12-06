@@ -27,7 +27,7 @@ RESERVE_BYTES = 512 * 1024
 TOKEN_TTL_SEC = 600
 MAX_FAILS = 5
 LOCKOUT_SEC = 30
-TARGET_DIM = 466
+VALID_DIMS = (466, 520)
 
 ID_PATTERN = re.compile(r"^[0-9a-fA-F]{8}$")
 CODE_PATTERN = re.compile(r"^\d{2}$")
@@ -42,7 +42,7 @@ def sanitize_ascii(value: Any, max_len: int) -> str:
 
 
 def inspect_jpeg(data: bytes) -> tuple[bool, str]:
-    """Verify SOI/EOI and SOF0 baseline 466x466 dimensions; reject progressive SOF2."""
+    """Verify SOI/EOI and SOF0 baseline 520x520 (or legacy 466x466) dimensions; reject progressive SOF2."""
     if len(data) < 4 or data[:2] != b"\xff\xd8" or data[-2:] != b"\xff\xd9":
         return False, "invalid_jpeg_markers"
 
@@ -76,7 +76,7 @@ def inspect_jpeg(data: bytes) -> tuple[bool, str]:
             if seg_len < 7:
                 return False, "invalid_sof0"
             height, width = struct.unpack(">HH", data[idx + 3 : idx + 7])
-            if width != TARGET_DIM or height != TARGET_DIM:
+            if width != height or width not in VALID_DIMS:
                 return False, f"invalid_dimensions_{width}x{height}"
             return True, "ok"
 

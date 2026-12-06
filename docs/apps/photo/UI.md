@@ -30,6 +30,7 @@
 | **`VIEW_EMPTY`** | 全画面純黒コンテナ | `#000000`, `LV_OPA_COVER` | 写真 0 枚時のホーム画面（`Add Photos` / `home`） |
 | **`VIEW_PHOTO`** | 写真表示＋外周リング＋（オーバーレイ時のみ表示の）枚数ピル・Exif 3 行・3 ボタン操作ドック＋破損フォールバック | 写真全面 (`#000000`) ＋オーバーレイ部下部暗幕グラデーション | 通常閲覧（Orb View）およびタップ重畳操作画面 |
 | **`VIEW_PHOTO_SETTINGS`** | 全画面純黒コンテナ＋中央幅 `312 px` 縦積みメニュー | `#000000`, `LV_OPA_COVER` | 歯車（`settings`）押下後の Photo 設定メニュー |
+| **`VIEW_PHOTO_MOTION`** | 全画面純黒コンテナ＋中央幅 `312 px` 縦積みモーション設定 | `#000000`, `LV_OPA_COVER` | IMU 表現モード（`OFF` / `視差` / `水平維持` / `視差+水平`）設定 |
 | **`VIEW_CONFIRM_DELETE`** | 暗幕背景＋無枠確認カード | `#000000` @ `LV_OPA_80` + `#18181B` (`r=22`, `border=0`) | 表示中 1 枚の削除確認モーダル |
 | **`VIEW_CONFIRM_DELETE_ALL`** | 暗幕背景＋無枠確認カード | `#000000` @ `LV_OPA_80` + `#18181B` (`r=22`, `border=0`) | 全写真削除確認モーダル（確認必須） |
 | **`VIEW_TRANSFER`** | 全画面純黒コンテナ＋赤道帯 `368 px` QR・2 桁コード並列レイアウト | `#000000`, `LV_OPA_COVER` | Wi-Fi SoftAP 転送・追加モード（案 A ベース） |
@@ -49,6 +50,8 @@ stateDiagram-v2
 
     OverlayOpen --> VIEW_PHOTO_SETTINGS : [settings] ボタン
     VIEW_PHOTO_SETTINGS --> VIEW_PHOTO : [arrow-left] / handleBack()
+    VIEW_PHOTO_SETTINGS --> VIEW_PHOTO_MOTION : [Motion]
+    VIEW_PHOTO_MOTION --> VIEW_PHOTO_SETTINGS : [arrow-left] / handleBack()
 
     VIEW_PHOTO_SETTINGS --> VIEW_TRANSFER : [Add Photos]
     VIEW_EMPTY --> VIEW_TRANSFER : [Add Photos]
@@ -121,6 +124,8 @@ stateDiagram-v2
   - **中**: Photo 設定メニューへ遷移（`settings` アイコンのみ、`#27272A`）→ `show_view(VIEW_PHOTO_SETTINGS)`
   - **右**: ランチャーホームへ戻る（`home` アイコンのみ、`#27272A`）→ `notifyCoreClosed()`
 - **操作・タイマー・フォールバック**:
+  - **外周ダイヤル回転**（Exif 非表示・写真表示中のみ）: 中心 `(233, 233)` からの距離 `155 <= r <= 233 px` の外周リングでタッチ開始し、円周方向へ `6°` 以上ドラッグするとリアルタイムに写真を回転（`manual_rot_offset`）。指を離すと、水平維持（Portal / 縦持ち自動）有効時は約 `300 ms` で現実の水平へ滑らかに戻り、水平維持 OFF 時は離した角度を保持する（写真切替・設定変更でリセット）。
+  - オーバーレイ表示中も背景領域の左右スワイプ（`|dx| >= 50 && 2|dx| > 3|dy|`）で前後の写真へ切り替え可能（Exif・枚数表示を即時更新し、8 秒タイマーをリセット）。
   - オーバーレイは操作なし **`8000 ms`** で自動消去（操作のたびリセット）、表示中はスライドショータイマーを一時停止。
   - 初回正常表示時のみ下部ヒントピル（`"Swipe: Next | Tap: Menu"`, `#18181B @ LV_OPA_90`, `border_width = 0`, `radius = LV_RADIUS_CIRCLE`）を `3500 ms` 表示。
   - デコード失敗時は中央に無枠カード（`#18181B`, `r=22`, `border_width = 0`）で `"Corrupted Image"`（`#FDA4AF`）＋ `"ID: %s"`（`#A1A1AA`）を表示。スライドショー中に全件連続失敗した場合は自動停止。
@@ -146,11 +151,21 @@ stateDiagram-v2
   1. **切替間隔カード**（`#18181B`, `radius = 22 px`, `border_width = 0`, `pad_all = 14`）:
      - 見出し: `timer` アイコン ＋ `"Interval"` のみ（選択状態と重複するため右上に現在秒数の数値ラベルは置かない）。
      - 4 段階ピルボタン: `5s` / `10s` / `30s` / `60s`（各高さ **`44 px`**, `radius = LV_RADIUS_CIRCLE`, 選択中 `#0EA5E9`, 未選択 `#27272A`）。即時 `PhotoStore::savePrefs()` 保存＆タイマー同期。
-  2. **写真追加ボタン**: 幅 **`312 px` × 高さ `48 px`**、`radius = LV_RADIUS_CIRCLE`、`#0EA5E9`、`image-plus` アイコン ＋ `"Add Photos"`（ワイドピル明示許可）。押下で `show_view(VIEW_TRANSFER)`。
-  3. **削除操作グループ**（2 列並列、幅合計 `312 px`、`gap = 12 px`、高さ **`46 px`**、`radius = LV_RADIUS_CIRCLE`、`--orb-danger` 背景＋`#FDA4AF`、通常操作から `>= 12 px` 離隔）:
+  2. **Motion 設定ボタン**: 幅 **`312 px` × 高さ `46 px`**、`radius = LV_RADIUS_CIRCLE`、`#27272A`、`Motion: <Mode>` → `show_view(VIEW_PHOTO_MOTION)`。
+  3. **写真追加ボタン**: 幅 **`312 px` × 高さ `48 px`**、`radius = LV_RADIUS_CIRCLE`、`#0EA5E9`、`image-plus` アイコン ＋ `"Add Photos"`（ワイドピル明示許可）。押下で `show_view(VIEW_TRANSFER)`。
+  4. **削除操作グループ**（2 列並列、幅合計 `312 px`、`gap = 12 px`、高さ **`46 px`**、`radius = LV_RADIUS_CIRCLE`、`--orb-danger` 背景＋`#FDA4AF`、通常操作から `>= 12 px` 離隔）:
      - 左: `trash-2` アイコン ＋ `"Delete Photo"` → `show_view(VIEW_CONFIRM_DELETE)`
      - 右: `flame` アイコン ＋ `"Delete All"` → `show_view(VIEW_CONFIRM_DELETE_ALL)`（確認モーダル必須）
-  4. **戻り操作（最下部中央）**: 真円アイコンボタン（`46 × 46 px`, `#27272A`, `arrow-left` アイコンのみ）→ `show_view(VIEW_PHOTO)`。
+  5. **戻り操作（最下部中央）**: 真円アイコンボタン（`46 × 46 px`, `#27272A`, `arrow-left` アイコンのみ）→ `show_view(VIEW_PHOTO)`。
+
+### 3.2.1 Motion 設定サブビュー（`VIEW_PHOTO_MOTION`）
+
+- **中央カラム**: 幅 **`312 px`**、縦ギャップ **`14 px`**、`#000000` 背景（全要素 `border_width = 0`、タップ領域 `>= 46 px`）。
+  1. **表現モードカード**（`#18181B`, `radius = 22 px`, `pad_all = 14`）:
+     - 見出し: `"モーション"` / `"Motion Mode"`（`Meta`, `#A1A1AA`）
+     - 4 択ピルボタン（2×2 グリッド、各 `136 × 48 px`、`gap = 12 px`）: `OFF` / `視差 (Parallax)` / `水平維持 (Portal)` / `視差+水平 (Tilt+Level)`（選択中 `#0EA5E9`、未選択 `#27272A`）。即時 NVS 保存。
+  2. **モード説明キャプション**: カード直下に選択中モードの挙動説明（例: `平置き=視差 / 縦持ち=水平`、`Meta` `12 px`, `#A1A1AA`）を表示。
+  3. **戻り操作（最下部中央）**: 真円アイコンボタン（`46 × 46 px`, `#27272A`, `arrow-left` アイコンのみ）→ `show_view(VIEW_PHOTO_SETTINGS)`。
 
 ### 3.3 削除確認モーダル（`VIEW_CONFIRM_DELETE` / `VIEW_CONFIRM_DELETE_ALL`）
 

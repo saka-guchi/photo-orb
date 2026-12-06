@@ -35,10 +35,18 @@ struct StorageInfo {
     size_t max_photos = 500;
 };
 
+enum class MotionMode : uint8_t {
+    OFF = 0,
+    PARALLAX = 1,
+    PORTAL = 2,
+    AUTO = 3,
+};
+
 struct AppPrefs {
     bool slideshow = false;
     uint16_t slide_sec = 10;
     std::string last_id;
+    MotionMode motion_mode = MotionMode::AUTO;
 };
 
 class PhotoStore {

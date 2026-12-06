@@ -28,6 +28,7 @@ private:
         EMPTY,
         PHOTO,
         PHOTO_SETTINGS,
+        PHOTO_MOTION,
         CONFIRM_DELETE,
         CONFIRM_DELETE_ALL,
         TRANSFER,
@@ -38,8 +39,8 @@ private:
     void showCurrentPhoto(void);
     void stepPhoto(int delta, bool from_slideshow);
 
-    void showOverlay(bool show);
-    void resetOverlayTimer(void);
+    void showOverlay(bool show, uint32_t auto_hide_ms = 8000);
+    void resetOverlayTimer(uint32_t timeout_ms = 8000);
 
     void startTransferMode(void);
     void stopTransferMode(void);
@@ -49,12 +50,18 @@ private:
     void hideHint(void);
 
     void syncSlideshowTimer(void);
+    void syncImuTimer(void);
+    void resetPhotoTransform(void);
+    void applyPhotoRotationDeg(float deg, bool force = false);
     void updateOverlayContent(void);
     void updateSlideshowControls(void);
     void updateSettingsIntervalButtons(void);
+    void updateMotionControls(void);
+    void updateLocalizedLabels(void);
 
     static void onTouchEvent(lv_event_t *e);
     static void onSlideshowTimer(lv_timer_t *t);
+    static void onImuTimer(lv_timer_t *t);
     static void onOverlayTimer(lv_timer_t *t);
     static void onTransferTickTimer(lv_timer_t *t);
     static void onHintTimer(lv_timer_t *t);
@@ -75,12 +82,20 @@ private:
     bool _corrupted_current = false;
     lv_image_dsc_t _current_dsc = {};
 
-    // Touch tracking
+    // Touch tracking & outer-ring dial rotation
     lv_point_t _press_pt = {};
     bool _pressing = false;
+    bool _dial_armed = false;
+    bool _dial_active = false;
+    float _dial_last_angle_deg = 0.0f;
+    float _dial_accum_deg = 0.0f;
+    float _manual_rot_offset = 0.0f;
+    float _portal_base_rot_deg = 0.0f;
 
     // 1. VIEW_EMPTY
     lv_obj_t *_view_empty = nullptr;
+    lv_obj_t *_lbl_empty_msg = nullptr;
+    lv_obj_t *_lbl_empty_add = nullptr;
 
     // 2. VIEW_PHOTO + overlay + outer progress arc + hint pill
     lv_obj_t *_view_photo = nullptr;
@@ -102,26 +117,49 @@ private:
     lv_obj_t *_hint_pill = nullptr;
     bool _hint_shown = false;
 
-    // 3. VIEW_PHOTO_SETTINGS
+    // 3. VIEW_PHOTO_SETTINGS & VIEW_PHOTO_MOTION
     lv_obj_t *_view_settings = nullptr;
+    lv_obj_t *_lbl_int_hdr = nullptr;
     lv_obj_t *_btn_intervals[4] = {};
     lv_obj_t *_lbl_intervals[4] = {};
+    lv_obj_t *_lbl_btn_motion = nullptr;
+    lv_obj_t *_lbl_btn_add = nullptr;
+    lv_obj_t *_lbl_btn_del = nullptr;
+    lv_obj_t *_lbl_btn_del_all = nullptr;
+
+    lv_obj_t *_view_motion = nullptr;
+    lv_obj_t *_lbl_mot_hdr = nullptr;
+    lv_obj_t *_btn_mot_modes[4] = {};
+    lv_obj_t *_lbl_mot_modes[4] = {};
+    lv_obj_t *_lbl_mot_desc = nullptr;
 
     // 4. VIEW_CONFIRM_DELETE & VIEW_CONFIRM_DELETE_ALL
     lv_obj_t *_view_confirm_del = nullptr;
+    lv_obj_t *_lbl_del_title = nullptr;
     lv_obj_t *_lbl_del_sub = nullptr;
     lv_obj_t *_view_confirm_del_all = nullptr;
     lv_obj_t *_lbl_del_all_title = nullptr;
+    lv_obj_t *_lbl_del_all_sub = nullptr;
 
     // 5. VIEW_TRANSFER (QR + 2-digit code parallel layout)
     lv_obj_t *_view_transfer = nullptr;
     lv_obj_t *_tx_qrcode = nullptr;
     lv_obj_t *_lbl_tx_ssid = nullptr;
     lv_obj_t *_lbl_tx_url = nullptr;
+    lv_obj_t *_lbl_tx_code_hdr = nullptr;
     lv_obj_t *_lbl_tx_code = nullptr;
     lv_obj_t *_lbl_tx_status = nullptr;
     lv_obj_t *_lbl_tx_storage = nullptr;
     std::string _tx_qr_ssid;
+
+    // IMU / Motion runtime state
+    lv_timer_t *_imu_timer = nullptr;
+    int32_t _applied_ofs_x = 0;
+    int32_t _applied_ofs_y = 0;
+    int32_t _applied_rot_ddeg = 0;
+    float _smooth_dx = 0.0f;
+    float _smooth_dy = 0.0f;
+    float _smooth_rot_deg = 0.0f;
 
     // Timers (cleaned in destroy())
     uint32_t _slide_elapsed_ms = 0;

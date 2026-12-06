@@ -6,6 +6,9 @@
 
 namespace orb_sys {
 
+void lockSharedI2c(void);
+void unlockSharedI2c(void);
+
 namespace {
 
 constexpr const char *TAG = "AXP2101Mon";
@@ -28,7 +31,10 @@ esp_err_t readReg(uint8_t reg, uint8_t &val)
     if (!s_pmu_dev) {
         return ESP_ERR_INVALID_STATE;
     }
-    return i2c_master_transmit_receive(s_pmu_dev, &reg, 1, &val, 1, 200);
+    lockSharedI2c();
+    esp_err_t ret = i2c_master_transmit_receive(s_pmu_dev, &reg, 1, &val, 1, 200);
+    unlockSharedI2c();
+    return ret;
 }
 
 esp_err_t writeReg(uint8_t reg, uint8_t val)
@@ -37,7 +43,10 @@ esp_err_t writeReg(uint8_t reg, uint8_t val)
         return ESP_ERR_INVALID_STATE;
     }
     uint8_t buf[2] = {reg, val};
-    return i2c_master_transmit(s_pmu_dev, buf, sizeof(buf), 200);
+    lockSharedI2c();
+    esp_err_t ret = i2c_master_transmit(s_pmu_dev, buf, sizeof(buf), 200);
+    unlockSharedI2c();
+    return ret;
 }
 
 } // namespace

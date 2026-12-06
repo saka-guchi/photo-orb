@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include "esp_log.h"
+#include "orb_sys.hpp"
 #include "orb_ui_theme.hpp"
 
 namespace photo_app {
@@ -14,8 +15,47 @@ constexpr const char *TAG = "PhotoUI";
 constexpr uint32_t OVERLAY_AUTO_HIDE_MS = 8000;
 constexpr uint32_t SLIDE_ARC_TICK_MS = 50;
 constexpr uint32_t SLIDE_COMPLETE_HOLD_MS = 120;
+constexpr uint32_t IMU_UI_TICK_MS = 40;
+constexpr int32_t PARALLAX_MARGIN_PX = 27;
+constexpr float RAD_TO_DEG = 57.2957795f;
+constexpr float DIAL_INNER_RADIUS_PX = 155.0f;
+constexpr float DIAL_OUTER_RADIUS_PX = 233.0f;
+constexpr float DIAL_START_DEG = 6.0f;
 constexpr uint16_t kIntervalOpts[4] = {5, 10, 30, 60};
 constexpr const char *kIntervalLabels[4] = {"5s", "10s", "30s", "60s"};
+
+float wrapDeg180(float deg)
+{
+    while (deg > 180.0f) deg -= 360.0f;
+    while (deg < -180.0f) deg += 360.0f;
+    return deg;
+}
+
+const char *motionModeName(MotionMode m)
+{
+    switch (m) {
+    case MotionMode::OFF:      return "OFF";
+    case MotionMode::PARALLAX: return orb_sys::tr("視差", "Parallax");
+    case MotionMode::PORTAL:   return orb_sys::tr("水平維持", "Portal");
+    case MotionMode::AUTO:     return orb_sys::tr("視差+水平", "Tilt+Level");
+    }
+    return "OFF";
+}
+
+const char *motionModeDesc(MotionMode m)
+{
+    switch (m) {
+    case MotionMode::OFF:
+        return orb_sys::tr("動きなし（固定表示）", "Static photo (no motion)");
+    case MotionMode::PARALLAX:
+        return orb_sys::tr("傾きで奥行きスライド", "Tilt to shift depth");
+    case MotionMode::PORTAL:
+        return orb_sys::tr("持ち上げ時に水平を維持", "Keep horizon level");
+    case MotionMode::AUTO:
+        return orb_sys::tr("平置き=視差 / 縦持ち=水平", "Flat: Parallax / Upright: Level");
+    }
+    return "";
+}
 
 lv_obj_t *createFullscreenRoot(lv_obj_t *parent, uint32_t bg_hex, lv_opa_t opa)
 {
@@ -62,6 +102,9 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     _img_obj = lv_image_create(_view_photo);
     lv_obj_set_size(_img_obj, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
     lv_obj_set_pos(_img_obj, 0, 0);
+    lv_image_set_inner_align(_img_obj, LV_IMAGE_ALIGN_TOP_LEFT);
+    lv_image_set_pivot(_img_obj, orb_ui::SCREEN_SIZE / 2, orb_ui::SCREEN_SIZE / 2);
+    lv_image_set_antialias(_img_obj, false);
     lv_obj_add_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
 
     _corrupt_box = lv_obj_create(_view_photo);
@@ -103,28 +146,25 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_pad_all(_slide_arc, 0, LV_PART_KNOB);
     lv_obj_add_flag(_slide_arc, LV_OBJ_FLAG_HIDDEN);
 
-    // Fullscreen gesture layer
+    // Fullscreen gesture layer (supports swipe, tap, and outer-ring dial rotation)
     _touch_layer = lv_obj_create(_view_photo);
     lv_obj_set_size(_touch_layer, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
     lv_obj_set_pos(_touch_layer, 0, 0);
     orb_ui::styleFlatContainer(_touch_layer, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
     lv_obj_add_flag(_touch_layer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(_touch_layer, onTouchEvent, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(_touch_layer, onTouchEvent, LV_EVENT_PRESSING, this);
     lv_obj_add_event_cb(_touch_layer, onTouchEvent, LV_EVENT_RELEASED, this);
 
-    // Tap overlay inside VIEW_PHOTO
+    // Tap overlay inside VIEW_PHOTO (also supports left/right swipe to switch photos)
     _photo_overlay = lv_obj_create(_view_photo);
     lv_obj_set_size(_photo_overlay, orb_ui::SCREEN_SIZE, orb_ui::SCREEN_SIZE);
     lv_obj_set_pos(_photo_overlay, 0, 0);
     orb_ui::styleFlatContainer(_photo_overlay, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
     lv_obj_add_flag(_photo_overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(_photo_overlay, [](lv_event_t *e) {
-        auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
-        if (self && lv_event_get_target(e) == self->_photo_overlay) {
-            self->showOverlay(false);
-        }
-    }, LV_EVENT_CLICKED, this);
+    lv_obj_add_event_cb(_photo_overlay, onTouchEvent, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(_photo_overlay, onTouchEvent, LV_EVENT_RELEASED, this);
 
     // Bottom dark gradient scrim for Exif + dock legibility
     static lv_grad_dsc_t s_photo_scrim_grad;
@@ -177,19 +217,23 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     _row_exif_meta = lv_obj_create(exif_col);
     lv_obj_set_size(_row_exif_meta, 370, LV_SIZE_CONTENT);
     orb_ui::styleFlatContainer(_row_exif_meta, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
-    lv_obj_set_style_pad_column(_row_exif_meta, 10, 0);
-    lv_obj_set_flex_flow(_row_exif_meta, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_row(_row_exif_meta, 3, 0);
+    lv_obj_set_flex_flow(_row_exif_meta, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(_row_exif_meta, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(_row_exif_meta, LV_OBJ_FLAG_CLICKABLE);
 
     _lbl_exif_date = lv_label_create(_row_exif_meta);
+    lv_obj_set_width(_lbl_exif_date, 340);
+    lv_obj_set_style_text_align(_lbl_exif_date, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(_lbl_exif_date, lv_color_hex(orb_ui::COL_TEXT_META), 0);
     lv_obj_set_style_text_font(_lbl_exif_date, &lv_font_montserrat_12, 0);
+    lv_label_set_long_mode(_lbl_exif_date, LV_LABEL_LONG_DOT);
 
     _lbl_exif_memo = lv_label_create(_row_exif_meta);
-    lv_obj_set_style_max_width(_lbl_exif_memo, 220, 0);
+    lv_obj_set_width(_lbl_exif_memo, 340);
+    lv_obj_set_style_text_align(_lbl_exif_memo, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(_lbl_exif_memo, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
-    lv_obj_set_style_text_font(_lbl_exif_memo, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(_lbl_exif_memo, &orb_font_jp_12, 0);
     lv_label_set_long_mode(_lbl_exif_memo, LV_LABEL_LONG_DOT);
 
     _lbl_exif_none = lv_label_create(exif_col);
@@ -257,17 +301,17 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
 
     lv_obj_t *set_col = lv_obj_create(_view_settings);
     lv_obj_set_size(set_col, 312, LV_SIZE_CONTENT);
-    lv_obj_align(set_col, LV_ALIGN_CENTER, 0, -18);
+    lv_obj_align(set_col, LV_ALIGN_CENTER, 0, -24);
     orb_ui::styleFlatContainer(set_col, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
-    lv_obj_set_style_pad_row(set_col, 14, 0);
+    lv_obj_set_style_pad_row(set_col, 12, 0);
     lv_obj_set_flex_flow(set_col, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(set_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     // 2.1 Interval card (#18181B, r=22, border=0)
     lv_obj_t *int_card = lv_obj_create(set_col);
     lv_obj_set_size(int_card, 312, LV_SIZE_CONTENT);
-    orb_ui::styleFlatContainer(int_card, orb_ui::COL_SURFACE, LV_OPA_COVER, 22, 14);
-    lv_obj_set_style_pad_row(int_card, 10, 0);
+    orb_ui::styleFlatContainer(int_card, orb_ui::COL_SURFACE, LV_OPA_COVER, 22, 12);
+    lv_obj_set_style_pad_row(int_card, 8, 0);
     lv_obj_set_flex_flow(int_card, LV_FLEX_FLOW_COLUMN);
 
     lv_obj_t *int_hdr = lv_obj_create(int_card);
@@ -282,10 +326,10 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_text_font(ic_timer, &orb_font_icons_16, 0);
     lv_obj_set_style_text_color(ic_timer, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
 
-    lv_obj_t *lbl_int_hdr = lv_label_create(int_hdr);
-    lv_label_set_text(lbl_int_hdr, "Interval");
-    lv_obj_set_style_text_font(lbl_int_hdr, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(lbl_int_hdr, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    _lbl_int_hdr = lv_label_create(int_hdr);
+    lv_label_set_text(_lbl_int_hdr, orb_sys::tr("切替間隔", "Interval"));
+    lv_obj_set_style_text_font(_lbl_int_hdr, &orb_font_jp_12, 0);
+    lv_obj_set_style_text_color(_lbl_int_hdr, lv_color_hex(orb_ui::COL_TEXT_META), 0);
 
     lv_obj_t *int_row = lv_obj_create(int_card);
     lv_obj_set_size(int_row, LV_PCT(100), LV_SIZE_CONTENT);
@@ -320,14 +364,23 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
         lv_obj_set_user_data(_btn_intervals[i], reinterpret_cast<void *>(static_cast<intptr_t>(i)));
     }
 
+    // 2.15 Motion button (312 x 46, #27272A -> VIEW_PHOTO_MOTION)
+    orb_ui::makeCapsuleBtn(
+        set_col, 312, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_COMPASS, "Motion", &orb_font_jp_16, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->showView(ViewId::PHOTO_MOTION);
+        }, this, &_lbl_btn_motion);
+
     // 2.2 Add Photos wide primary button (312 x 48, #0EA5E9)
     orb_ui::makeCapsuleBtn(
         set_col, 312, 48, orb_ui::COL_ACCENT, orb_ui::COL_ACCENT_PRESSED,
-        ORB_ICON_IMAGE_PLUS, "Add Photos", &lv_font_montserrat_16, orb_ui::COL_TEXT_PRIMARY,
+        ORB_ICON_IMAGE_PLUS, "Add Photos", &orb_font_jp_16, orb_ui::COL_TEXT_PRIMARY,
         [](lv_event_t *e) {
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (self) self->startTransferMode();
-        }, this);
+        }, this, &_lbl_btn_add);
 
     // 2.3 Delete row (2 columns, gap = 12px, height = 46px, danger rose)
     lv_obj_t *del_row = lv_obj_create(set_col);
@@ -339,19 +392,19 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
 
     orb_ui::makeCapsuleBtn(
         del_row, 150, 46, orb_ui::COL_DANGER_BG, orb_ui::COL_DANGER_PRESSED,
-        ORB_ICON_TRASH_2, "Delete Photo", &lv_font_montserrat_12, orb_ui::COL_DANGER_TEXT,
+        ORB_ICON_TRASH_2, "Delete Photo", &orb_font_jp_12, orb_ui::COL_DANGER_TEXT,
         [](lv_event_t *e) {
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (self) self->showView(ViewId::CONFIRM_DELETE);
-        }, this);
+        }, this, &_lbl_btn_del);
 
     orb_ui::makeCapsuleBtn(
         del_row, 150, 46, orb_ui::COL_DANGER_BG, orb_ui::COL_DANGER_PRESSED,
-        ORB_ICON_FLAME, "Delete All", &lv_font_montserrat_12, orb_ui::COL_DANGER_TEXT,
+        ORB_ICON_FLAME, "Delete All", &orb_font_jp_12, orb_ui::COL_DANGER_TEXT,
         [](lv_event_t *e) {
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (self) self->showView(ViewId::CONFIRM_DELETE_ALL);
-        }, this);
+        }, this, &_lbl_btn_del_all);
 
     // 2.4 Bottom center circular arrow-left (46x46)
     lv_obj_t *btn_set_back = orb_ui::makeCircleIconBtn(
@@ -361,7 +414,86 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (self) self->showView(ViewId::PHOTO);
         }, this);
-    lv_obj_align(btn_set_back, LV_ALIGN_BOTTOM_MID, 0, -34);
+    lv_obj_align(btn_set_back, LV_ALIGN_BOTTOM_MID, 0, -28);
+
+    // =========================================================================
+    // 2.5 VIEW_PHOTO_MOTION (Mode 2x2 + Description + Back)
+    // =========================================================================
+    _view_motion = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_COVER);
+
+    lv_obj_t *mot_col = lv_obj_create(_view_motion);
+    lv_obj_set_size(mot_col, 312, LV_SIZE_CONTENT);
+    lv_obj_align(mot_col, LV_ALIGN_CENTER, 0, -14);
+    orb_ui::styleFlatContainer(mot_col, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_row(mot_col, 14, 0);
+    lv_obj_set_flex_flow(mot_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(mot_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *mot_card = lv_obj_create(mot_col);
+    lv_obj_set_size(mot_card, 312, LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(mot_card, orb_ui::COL_SURFACE, LV_OPA_COVER, 22, 14);
+    lv_obj_set_style_pad_row(mot_card, 12, 0);
+    lv_obj_set_flex_flow(mot_card, LV_FLEX_FLOW_COLUMN);
+
+    lv_obj_t *mot_hdr = lv_obj_create(mot_card);
+    lv_obj_set_size(mot_hdr, LV_PCT(100), LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(mot_hdr, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(mot_hdr, 8, 0);
+    lv_obj_set_flex_flow(mot_hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(mot_hdr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *ic_mot = lv_label_create(mot_hdr);
+    lv_label_set_text(ic_mot, ORB_ICON_COMPASS);
+    lv_obj_set_style_text_font(ic_mot, &orb_font_icons_16, 0);
+    lv_obj_set_style_text_color(ic_mot, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+
+    _lbl_mot_hdr = lv_label_create(mot_hdr);
+    lv_label_set_text(_lbl_mot_hdr, orb_sys::tr("モーション", "Motion Mode"));
+    lv_obj_set_style_text_font(_lbl_mot_hdr, &orb_font_jp_12, 0);
+    lv_obj_set_style_text_color(_lbl_mot_hdr, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+
+    lv_obj_t *mot_grid = lv_obj_create(mot_card);
+    lv_obj_set_size(mot_grid, LV_PCT(100), LV_SIZE_CONTENT);
+    orb_ui::styleFlatContainer(mot_grid, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(mot_grid, 12, 0);
+    lv_obj_set_style_pad_row(mot_grid, 12, 0);
+    lv_obj_set_flex_flow(mot_grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(mot_grid, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    for (int i = 0; i < 4; ++i) {
+        _btn_mot_modes[i] = orb_ui::makeCapsuleBtn(
+            mot_grid, 136, 48, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+            nullptr, "OFF", &orb_font_jp_12, orb_ui::COL_TEXT_PRIMARY,
+            [](lv_event_t *e) {
+                auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+                lv_obj_t *btn = static_cast<lv_obj_t *>(lv_event_get_target(e));
+                if (!self) return;
+                const int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
+                if (idx >= 0 && idx < 4) {
+                    self->_prefs.motion_mode = static_cast<MotionMode>(idx);
+                    PhotoStore::instance().savePrefs(self->_prefs);
+                    self->resetPhotoTransform();
+                    self->updateMotionControls();
+                }
+            }, this, &_lbl_mot_modes[i]);
+        lv_obj_set_user_data(_btn_mot_modes[i], reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+    }
+
+    _lbl_mot_desc = lv_label_create(mot_col);
+    lv_obj_set_width(_lbl_mot_desc, 296);
+    lv_obj_set_style_text_align(_lbl_mot_desc, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(_lbl_mot_desc, &orb_font_jp_12, 0);
+    lv_obj_set_style_text_color(_lbl_mot_desc, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    lv_label_set_text(_lbl_mot_desc, motionModeDesc(_prefs.motion_mode));
+
+    lv_obj_t *btn_mot_back = orb_ui::makeCircleIconBtn(
+        _view_motion, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_ARROW_LEFT, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->showView(ViewId::PHOTO_SETTINGS);
+        }, this);
+    lv_obj_align(btn_mot_back, LV_ALIGN_BOTTOM_MID, 0, -28);
 
     // =========================================================================
     // 3. VIEW_CONFIRM_DELETE & VIEW_CONFIRM_DELETE_ALL (Borderless #18181B)
@@ -379,13 +511,13 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
 
         lv_obj_t *t = lv_label_create(card);
         lv_label_set_text(t, title_txt);
-        lv_obj_set_style_text_font(t, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(t, &orb_font_jp_16, 0);
         lv_obj_set_style_text_color(t, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
         if (out_title) *out_title = t;
 
         out_sub = lv_label_create(card);
         lv_label_set_text(out_sub, "");
-        lv_obj_set_style_text_font(out_sub, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(out_sub, &orb_font_jp_12, 0);
         lv_obj_set_style_text_color(out_sub, lv_color_hex(orb_ui::COL_TEXT_META), 0);
 
         lv_obj_t *btn_row = lv_obj_create(card);
@@ -426,11 +558,10 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
                 self->showView(ViewId::PHOTO);
                 self->showCurrentPhoto();
             }
-        });
+        }, &_lbl_del_title);
 
-    lv_obj_t *all_sub = nullptr;
     buildConfirmModal(
-        _view_confirm_del_all, "Delete all photos?", all_sub, ORB_ICON_FLAME,
+        _view_confirm_del_all, "Delete all photos?", _lbl_del_all_sub, ORB_ICON_FLAME,
         [](lv_event_t *e) {
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (!self) return;
@@ -441,8 +572,8 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
             PhotoStore::instance().savePrefs(self->_prefs);
             self->showView(ViewId::EMPTY);
         }, &_lbl_del_all_title);
-    lv_label_set_text(all_sub, "Cannot be undone");
-    lv_obj_set_style_text_color(all_sub, lv_color_hex(orb_ui::COL_DANGER_TEXT), 0);
+    lv_label_set_text(_lbl_del_all_sub, orb_sys::tr("元に戻せません", "Cannot be undone"));
+    lv_obj_set_style_text_color(_lbl_del_all_sub, lv_color_hex(orb_ui::COL_DANGER_TEXT), 0);
 
     // =========================================================================
     // 4. VIEW_EMPTY (0 photos)
@@ -462,18 +593,18 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_text_color(e_title, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
     lv_obj_set_style_text_font(e_title, &lv_font_montserrat_20, 0);
 
-    lv_obj_t *e_msg = lv_label_create(empty_col);
-    lv_label_set_text(e_msg, "No Photos");
-    lv_obj_set_style_text_color(e_msg, lv_color_hex(orb_ui::COL_TEXT_META), 0);
-    lv_obj_set_style_text_font(e_msg, &lv_font_montserrat_12, 0);
+    _lbl_empty_msg = lv_label_create(empty_col);
+    lv_label_set_text(_lbl_empty_msg, orb_sys::tr("写真がありません", "No Photos"));
+    lv_obj_set_style_text_color(_lbl_empty_msg, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    lv_obj_set_style_text_font(_lbl_empty_msg, &orb_font_jp_12, 0);
 
     orb_ui::makeCapsuleBtn(
         empty_col, 240, 48, orb_ui::COL_ACCENT, orb_ui::COL_ACCENT_PRESSED,
-        ORB_ICON_IMAGE_PLUS, "Add Photos", &lv_font_montserrat_16, orb_ui::COL_TEXT_PRIMARY,
+        ORB_ICON_IMAGE_PLUS, "Add Photos", &orb_font_jp_16, orb_ui::COL_TEXT_PRIMARY,
         [](lv_event_t *e) {
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (self) self->startTransferMode();
-        }, this);
+        }, this, &_lbl_empty_add);
 
     lv_obj_t *btn_empty_home = orb_ui::makeCircleIconBtn(
         _view_empty, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
@@ -560,10 +691,10 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_text_font(ic_key, &orb_font_icons_16, 0);
     lv_obj_set_style_text_color(ic_key, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
 
-    lv_obj_t *lbl_code_t = lv_label_create(code_hdr);
-    lv_label_set_text(lbl_code_t, "Code");
-    lv_obj_set_style_text_font(lbl_code_t, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(lbl_code_t, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    _lbl_tx_code_hdr = lv_label_create(code_hdr);
+    lv_label_set_text(_lbl_tx_code_hdr, orb_sys::tr("認証コード", "Code"));
+    lv_obj_set_style_text_font(_lbl_tx_code_hdr, &orb_font_jp_12, 0);
+    lv_obj_set_style_text_color(_lbl_tx_code_hdr, lv_color_hex(orb_ui::COL_TEXT_META), 0);
 
     _lbl_tx_code = lv_label_create(code_card);
     lv_label_set_text(_lbl_tx_code, "00");
@@ -571,11 +702,11 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_text_color(_lbl_tx_code, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
 
     _lbl_tx_status = lv_label_create(code_card);
-    lv_label_set_text(_lbl_tx_status, "Waiting");
+    lv_label_set_text(_lbl_tx_status, orb_sys::tr("接続待機中", "Waiting"));
     lv_obj_set_width(_lbl_tx_status, 148);
     lv_obj_set_style_text_align(_lbl_tx_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(_lbl_tx_status, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(_lbl_tx_status, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(_lbl_tx_status, &orb_font_jp_12, 0);
     lv_obj_set_style_text_color(_lbl_tx_status, lv_color_hex(orb_ui::COL_TEXT_META), 0);
 
     // Lower storage summary + bottom Back button
@@ -585,7 +716,7 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_text_align(_lbl_tx_storage, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(_lbl_tx_storage, LV_LABEL_LONG_DOT);
     lv_obj_align(_lbl_tx_storage, LV_ALIGN_BOTTOM_MID, 0, -96);
-    lv_obj_set_style_text_font(_lbl_tx_storage, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(_lbl_tx_storage, &orb_font_jp_12, 0);
     lv_obj_set_style_text_color(_lbl_tx_storage, lv_color_hex(orb_ui::COL_TEXT_META), 0);
 
     lv_obj_t *btn_tx_back = orb_ui::makeCircleIconBtn(
@@ -598,8 +729,10 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_align(btn_tx_back, LV_ALIGN_BOTTOM_MID, 0, -34);
 
     _hint_shown = false;
+    updateLocalizedLabels();
     updateSlideshowControls();
     updateSettingsIntervalButtons();
+    updateMotionControls();
     reloadPhotosAndDisplay(_prefs.last_id);
     return true;
 }
@@ -625,11 +758,17 @@ void PhotoUi::destroy(void)
         lv_timer_del(_hint_timer);
         _hint_timer = nullptr;
     }
+    if (_imu_timer) {
+        lv_timer_del(_imu_timer);
+        _imu_timer = nullptr;
+    }
 
     _decoder.releaseBuffers();
     _photos.clear();
 
     _view_empty = nullptr;
+    _lbl_empty_msg = nullptr;
+    _lbl_empty_add = nullptr;
     _view_photo = nullptr;
     _img_obj = nullptr;
     _corrupt_box = nullptr;
@@ -649,18 +788,33 @@ void PhotoUi::destroy(void)
     _hint_pill = nullptr;
     _hint_shown = false;
     _view_settings = nullptr;
+    _lbl_int_hdr = nullptr;
     for (int i = 0; i < 4; ++i) {
         _btn_intervals[i] = nullptr;
         _lbl_intervals[i] = nullptr;
     }
+    _lbl_btn_motion = nullptr;
+    _lbl_btn_add = nullptr;
+    _lbl_btn_del = nullptr;
+    _lbl_btn_del_all = nullptr;
+    _view_motion = nullptr;
+    _lbl_mot_hdr = nullptr;
+    for (int i = 0; i < 4; ++i) {
+        _btn_mot_modes[i] = nullptr;
+        _lbl_mot_modes[i] = nullptr;
+    }
+    _lbl_mot_desc = nullptr;
     _view_confirm_del = nullptr;
+    _lbl_del_title = nullptr;
     _lbl_del_sub = nullptr;
     _view_confirm_del_all = nullptr;
     _lbl_del_all_title = nullptr;
+    _lbl_del_all_sub = nullptr;
     _view_transfer = nullptr;
     _tx_qrcode = nullptr;
     _lbl_tx_ssid = nullptr;
     _lbl_tx_url = nullptr;
+    _lbl_tx_code_hdr = nullptr;
     _lbl_tx_code = nullptr;
     _lbl_tx_status = nullptr;
     _lbl_tx_storage = nullptr;
@@ -679,17 +833,24 @@ void PhotoUi::onPause(void)
     }
     showOverlay(false);
     syncSlideshowTimer();
+    syncImuTimer();
 }
 
 void PhotoUi::onResume(void)
 {
     _paused = false;
+    updateLocalizedLabels();
+    updateMotionControls();
     reloadPhotosAndDisplay(_prefs.last_id);
 }
 
 bool PhotoUi::handleBack(void)
 {
     if (_view == ViewId::CONFIRM_DELETE || _view == ViewId::CONFIRM_DELETE_ALL) {
+        showView(ViewId::PHOTO_SETTINGS);
+        return true;
+    }
+    if (_view == ViewId::PHOTO_MOTION) {
         showView(ViewId::PHOTO_SETTINGS);
         return true;
     }
@@ -733,15 +894,19 @@ void PhotoUi::showView(ViewId view)
     setHidden(_view_empty, view != ViewId::EMPTY);
     setHidden(_view_photo, view != ViewId::PHOTO);
     setHidden(_view_settings, !(view == ViewId::PHOTO_SETTINGS || is_modal));
+    setHidden(_view_motion, view != ViewId::PHOTO_MOTION);
     setHidden(_view_confirm_del, view != ViewId::CONFIRM_DELETE);
     setHidden(_view_confirm_del_all, view != ViewId::CONFIRM_DELETE_ALL);
     setHidden(_view_transfer, view != ViewId::TRANSFER);
+
+    updateLocalizedLabels();
 
     if (view == ViewId::PHOTO) {
         if (_img_obj && lv_image_get_src(_img_obj) == nullptr && !_photos.empty()) {
             if (!_corrupted_current && _current_dsc.data != nullptr) {
                 lv_image_set_src(_img_obj, &_current_dsc);
                 lv_obj_clear_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
+                resetPhotoTransform();
             } else {
                 showCurrentPhoto();
             }
@@ -749,16 +914,24 @@ void PhotoUi::showView(ViewId view)
         updateSlideshowControls();
     } else if (view == ViewId::PHOTO_SETTINGS) {
         updateSettingsIntervalButtons();
+        updateMotionControls();
         lv_obj_move_foreground(_view_settings);
+    } else if (view == ViewId::PHOTO_MOTION) {
+        updateMotionControls();
+        lv_obj_move_foreground(_view_motion);
     } else if (view == ViewId::CONFIRM_DELETE) {
         if (_lbl_del_sub) {
-            lv_label_set_text_fmt(_lbl_del_sub, "Photo %02u / %02u",
+            lv_label_set_text_fmt(_lbl_del_sub, "%02u / %02u",
                                   static_cast<unsigned>(_index + 1), static_cast<unsigned>(_photos.size()));
         }
         lv_obj_move_foreground(_view_confirm_del);
     } else if (view == ViewId::CONFIRM_DELETE_ALL) {
         if (_lbl_del_all_title) {
-            lv_label_set_text_fmt(_lbl_del_all_title, "Delete all %u photos?", static_cast<unsigned>(_photos.size()));
+            if (orb_sys::getLanguage() == orb_sys::Language::JA) {
+                lv_label_set_text_fmt(_lbl_del_all_title, "全 %u 枚を削除?", static_cast<unsigned>(_photos.size()));
+            } else {
+                lv_label_set_text_fmt(_lbl_del_all_title, "Delete all %u photos?", static_cast<unsigned>(_photos.size()));
+            }
         }
         lv_obj_move_foreground(_view_confirm_del_all);
     } else if (view == ViewId::EMPTY) {
@@ -769,6 +942,7 @@ void PhotoUi::showView(ViewId view)
 
     lv_obj_invalidate(_screen);
     syncSlideshowTimer();
+    syncImuTimer();
 }
 
 void PhotoUi::reloadPhotosAndDisplay(const std::string &prefer_id)
@@ -812,6 +986,7 @@ void PhotoUi::showCurrentPhoto(void)
         lv_image_set_src(_img_obj, &_current_dsc);
         lv_obj_clear_flag(_img_obj, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(_corrupt_box, LV_OBJ_FLAG_HIDDEN);
+        resetPhotoTransform();
         if (!_hint_shown) {
             showHintOnce();
         }
@@ -870,7 +1045,7 @@ void PhotoUi::stepPhoto(int delta, bool from_slideshow)
     syncSlideshowTimer();
 }
 
-void PhotoUi::showOverlay(bool show)
+void PhotoUi::showOverlay(bool show, uint32_t auto_hide_ms)
 {
     if (!_photo_overlay) return;
     if (show && _view == ViewId::PHOTO && !_photos.empty()) {
@@ -883,7 +1058,7 @@ void PhotoUi::showOverlay(bool show)
         updateOverlayContent();
         updateSlideshowControls();
         lv_obj_clear_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN);
-        resetOverlayTimer();
+        resetOverlayTimer(auto_hide_ms);
     } else {
         lv_obj_add_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN);
         if (_overlay_timer) {
@@ -894,14 +1069,14 @@ void PhotoUi::showOverlay(bool show)
     syncSlideshowTimer();
 }
 
-void PhotoUi::resetOverlayTimer(void)
+void PhotoUi::resetOverlayTimer(uint32_t timeout_ms)
 {
     if (_overlay_timer) {
         lv_timer_del(_overlay_timer);
         _overlay_timer = nullptr;
     }
     if (_photo_overlay && !lv_obj_has_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN)) {
-        _overlay_timer = lv_timer_create(onOverlayTimer, OVERLAY_AUTO_HIDE_MS, this);
+        _overlay_timer = lv_timer_create(onOverlayTimer, timeout_ms, this);
         lv_timer_set_repeat_count(_overlay_timer, 1);
     }
 }
@@ -1087,7 +1262,9 @@ void PhotoUi::refreshTransferUi(void)
     lv_label_set_text(_lbl_tx_ssid, st.ssid.c_str());
     lv_label_set_text(_lbl_tx_code, st.code.c_str());
 
-    const char *short_status = st.sta_connected ? "Connected" : "Waiting";
+    const char *short_status = st.sta_connected
+        ? orb_sys::tr("接続済", "Connected")
+        : orb_sys::tr("接続待機中", "Waiting");
     if (!st.status_text.empty() && st.status_text != "Waiting for Wi-Fi...") {
         short_status = st.status_text.c_str();
     }
@@ -1140,19 +1317,73 @@ void PhotoUi::onTouchEvent(lv_event_t *e)
     if (!self || self->_view != ViewId::PHOTO) {
         return;
     }
+    lv_obj_t *target = static_cast<lv_obj_t *>(lv_event_get_target(e));
+    if (target != self->_touch_layer && target != self->_photo_overlay) {
+        return;
+    }
     lv_indev_t *indev = lv_indev_active();
     if (!indev) return;
 
     lv_point_t pt = {};
     lv_indev_get_point(indev, &pt);
 
+    const bool is_photo_surface = (target == self->_touch_layer) && !self->_corrupted_current && self->_img_obj != nullptr;
+    constexpr float cx = static_cast<float>(orb_ui::SCREEN_SIZE) * 0.5f;
+    constexpr float cy = static_cast<float>(orb_ui::SCREEN_SIZE) * 0.5f;
+
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED) {
         self->hideHint();
         self->_press_pt = pt;
         self->_pressing = true;
+        self->_dial_armed = false;
+        self->_dial_active = false;
+        self->_dial_accum_deg = 0.0f;
+
+        if (is_photo_surface) {
+            const float rx = static_cast<float>(pt.x) - cx;
+            const float ry = static_cast<float>(pt.y) - cy;
+            const float r = std::hypot(rx, ry);
+            if (r >= DIAL_INNER_RADIUS_PX && r <= DIAL_OUTER_RADIUS_PX) {
+                self->_dial_armed = true;
+                self->_dial_last_angle_deg = std::atan2(ry, rx) * RAD_TO_DEG;
+            }
+        }
+    } else if (code == LV_EVENT_PRESSING && self->_pressing && self->_dial_armed && is_photo_surface) {
+        const float rx = static_cast<float>(pt.x) - cx;
+        const float ry = static_cast<float>(pt.y) - cy;
+        const float r = std::hypot(rx, ry);
+        if (r < 40.0f) {
+            return;
+        }
+        const float cur_angle = std::atan2(ry, rx) * RAD_TO_DEG;
+        const float delta = wrapDeg180(cur_angle - self->_dial_last_angle_deg);
+        self->_dial_last_angle_deg = cur_angle;
+        self->_dial_accum_deg += delta;
+
+        if (!self->_dial_active) {
+            if (std::fabs(self->_dial_accum_deg) >= DIAL_START_DEG) {
+                self->_dial_active = true;
+                self->_manual_rot_offset = wrapDeg180(self->_manual_rot_offset + self->_dial_accum_deg);
+                self->_smooth_rot_deg = self->_portal_base_rot_deg + self->_manual_rot_offset;
+                self->applyPhotoRotationDeg(self->_smooth_rot_deg, false);
+            }
+        } else {
+            self->_manual_rot_offset = wrapDeg180(self->_manual_rot_offset + delta);
+            self->_smooth_rot_deg = self->_portal_base_rot_deg + self->_manual_rot_offset;
+            self->applyPhotoRotationDeg(self->_smooth_rot_deg, false);
+        }
     } else if (code == LV_EVENT_RELEASED && self->_pressing) {
         self->_pressing = false;
+        const bool was_dial = self->_dial_active;
+        self->_dial_armed = false;
+        self->_dial_active = false;
+        if (was_dial) {
+            self->_smooth_rot_deg = self->_portal_base_rot_deg + self->_manual_rot_offset;
+            self->applyPhotoRotationDeg(self->_smooth_rot_deg, true);
+            return;
+        }
+
         const int dx = pt.x - self->_press_pt.x;
         const int dy = pt.y - self->_press_pt.y;
         const int adx = std::abs(dx);
@@ -1160,6 +1391,9 @@ void PhotoUi::onTouchEvent(lv_event_t *e)
 
         if (adx >= 50 && adx * 2 > ady * 3) {
             self->stepPhoto(dx < 0 ? 1 : -1, false);
+            if (self->_photo_overlay && !lv_obj_has_flag(self->_photo_overlay, LV_OBJ_FLAG_HIDDEN)) {
+                self->resetOverlayTimer();
+            }
         } else if (adx < 15 && ady < 15) {
             const bool is_hidden = lv_obj_has_flag(self->_photo_overlay, LV_OBJ_FLAG_HIDDEN);
             self->showOverlay(is_hidden);
@@ -1171,6 +1405,14 @@ void PhotoUi::onSlideshowTimer(lv_timer_t *t)
 {
     auto *self = static_cast<PhotoUi *>(lv_timer_get_user_data(t));
     if (!self) return;
+
+    if (orb_sys::isDisplaySleeping()) {
+        self->_slide_start_tick = lv_tick_get();
+        if (self->_slide_completing) {
+            self->_slide_complete_tick = lv_tick_get();
+        }
+        return;
+    }
 
     const uint32_t total_ms = static_cast<uint32_t>(self->_prefs.slide_sec) * 1000U;
     if (total_ms == 0) return;
@@ -1243,6 +1485,202 @@ void PhotoUi::onServerStopRequested(void *user_data)
     auto *self = static_cast<PhotoUi *>(user_data);
     if (self) {
         self->stopTransferMode();
+    }
+}
+
+void PhotoUi::syncImuTimer(void)
+{
+    const bool need_imu = (!_paused && _view == ViewId::PHOTO && !_photos.empty());
+    if (!need_imu) {
+        if (_imu_timer) {
+            lv_timer_del(_imu_timer);
+            _imu_timer = nullptr;
+        }
+        return;
+    }
+    if (!_imu_timer) {
+        _imu_timer = lv_timer_create(onImuTimer, IMU_UI_TICK_MS, this);
+    }
+}
+
+void PhotoUi::resetPhotoTransform(void)
+{
+    if (!_img_obj) {
+        return;
+    }
+    const int32_t base_ofs = (_current_dsc.header.w >= PhotoDecoder::PARALLAX_DIM) ? -PARALLAX_MARGIN_PX : 0;
+    _smooth_dx = 0.0f;
+    _smooth_dy = 0.0f;
+    _smooth_rot_deg = 0.0f;
+    _manual_rot_offset = 0.0f;
+    _portal_base_rot_deg = 0.0f;
+    _dial_armed = false;
+    _dial_active = false;
+    _applied_ofs_x = base_ofs;
+    _applied_ofs_y = base_ofs;
+    _applied_rot_ddeg = 0;
+    lv_image_set_offset_x(_img_obj, base_ofs);
+    lv_image_set_offset_y(_img_obj, base_ofs);
+    lv_image_set_rotation(_img_obj, 0);
+}
+
+void PhotoUi::applyPhotoRotationDeg(float deg, bool force)
+{
+    if (!_img_obj) {
+        return;
+    }
+    while (deg < 0.0f) deg += 360.0f;
+    while (deg >= 360.0f) deg -= 360.0f;
+    int32_t ddeg = static_cast<int32_t>(std::lround(deg * 10.0f)) % 3600;
+    if (ddeg < 0) ddeg += 3600;
+    int32_t ddiff = std::abs(ddeg - _applied_rot_ddeg);
+    if (ddiff > 1800) ddiff = 3600 - ddiff;
+    if (force || ddiff >= 15) {
+        _applied_rot_ddeg = ddeg;
+        lv_image_set_rotation(_img_obj, ddeg);
+    }
+}
+
+void PhotoUi::updateMotionControls(void)
+{
+    const char *mode_labels[4] = {
+        "OFF",
+        orb_sys::tr("視差", "Parallax"),
+        orb_sys::tr("水平維持", "Portal"),
+        orb_sys::tr("視差+水平", "Tilt+Level"),
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (_lbl_mot_modes[i]) {
+            lv_label_set_text(_lbl_mot_modes[i], mode_labels[i]);
+        }
+        if (_btn_mot_modes[i]) {
+            const bool sel = (static_cast<int>(_prefs.motion_mode) == i);
+            lv_obj_set_style_bg_color(
+                _btn_mot_modes[i],
+                lv_color_hex(sel ? orb_ui::COL_ACCENT : orb_ui::COL_SURFACE_ALT), 0);
+            lv_obj_set_style_bg_color(
+                _btn_mot_modes[i],
+                lv_color_hex(sel ? orb_ui::COL_ACCENT_PRESSED : orb_ui::COL_SURFACE_PRESSED), LV_STATE_PRESSED);
+        }
+    }
+    if (_lbl_mot_desc) {
+        lv_label_set_text(_lbl_mot_desc, motionModeDesc(_prefs.motion_mode));
+    }
+    if (_lbl_btn_motion) {
+        lv_label_set_text_fmt(_lbl_btn_motion, "%s: %s",
+                              orb_sys::tr("モーション", "Motion"),
+                              motionModeName(_prefs.motion_mode));
+    }
+}
+
+void PhotoUi::updateLocalizedLabels(void)
+{
+    if (_lbl_int_hdr) lv_label_set_text(_lbl_int_hdr, orb_sys::tr("切替間隔", "Interval"));
+    if (_lbl_btn_add) lv_label_set_text(_lbl_btn_add, orb_sys::tr("写真を追加", "Add Photos"));
+    if (_lbl_btn_del) lv_label_set_text(_lbl_btn_del, orb_sys::tr("この写真を削除", "Delete Photo"));
+    if (_lbl_btn_del_all) lv_label_set_text(_lbl_btn_del_all, orb_sys::tr("すべて削除", "Delete All"));
+    if (_lbl_mot_hdr) lv_label_set_text(_lbl_mot_hdr, orb_sys::tr("モーション", "Motion Mode"));
+    if (_lbl_mot_desc) lv_label_set_text(_lbl_mot_desc, motionModeDesc(_prefs.motion_mode));
+    if (_lbl_del_title) lv_label_set_text(_lbl_del_title, orb_sys::tr("この写真を削除?", "Delete this photo?"));
+    if (_lbl_del_all_sub) lv_label_set_text(_lbl_del_all_sub, orb_sys::tr("元に戻せません", "Cannot be undone"));
+    if (_lbl_empty_msg) lv_label_set_text(_lbl_empty_msg, orb_sys::tr("写真がありません", "No Photos"));
+    if (_lbl_empty_add) lv_label_set_text(_lbl_empty_add, orb_sys::tr("写真を追加", "Add Photos"));
+    if (_lbl_tx_code_hdr) lv_label_set_text(_lbl_tx_code_hdr, orb_sys::tr("認証コード", "Code"));
+    if (_lbl_btn_motion) {
+        lv_label_set_text_fmt(_lbl_btn_motion, "%s: %s",
+                              orb_sys::tr("モーション", "Motion"),
+                              motionModeName(_prefs.motion_mode));
+    }
+}
+
+void PhotoUi::onImuTimer(lv_timer_t *t)
+{
+    auto *self = static_cast<PhotoUi *>(lv_timer_get_user_data(t));
+    if (!self || self->_paused || self->_view != ViewId::PHOTO || self->_photos.empty() || orb_sys::isDisplaySleeping()) {
+        return;
+    }
+
+    if (self->_corrupted_current || !self->_img_obj) {
+        return;
+    }
+
+    // Pause heavy photo transforms while overlay is open for snappy UI
+    const bool overlay_open = self->_photo_overlay && !lv_obj_has_flag(self->_photo_overlay, LV_OBJ_FLAG_HIDDEN);
+    if (overlay_open) {
+        return;
+    }
+
+    const orb_sys::ImuState imu = orb_sys::getImuState();
+    if (!imu.valid) {
+        return;
+    }
+
+    // Determine active photo expression mode
+    MotionMode active = self->_prefs.motion_mode;
+    if (active == MotionMode::AUTO) {
+        active = (imu.posture == orb_sys::ImuPosture::VERTICAL) ? MotionMode::PORTAL : MotionMode::PARALLAX;
+    }
+
+    const bool has_parallax_margin = (self->_current_dsc.header.w >= PhotoDecoder::PARALLAX_DIM);
+    const int32_t base_ofs = has_parallax_margin ? -PARALLAX_MARGIN_PX : 0;
+
+    // 1. Smoothly ease parallax offset (active in PARALLAX with 520x520, else ease back to 0)
+    float target_dx = 0.0f;
+    float target_dy = 0.0f;
+    if (active == MotionMode::PARALLAX && has_parallax_margin) {
+        target_dx = std::max(-27.0f, std::min(27.0f, (imu.roll_deg / 35.0f) * 27.0f));
+        target_dy = std::max(-27.0f, std::min(27.0f, (imu.pitch_deg / 35.0f) * 27.0f));
+    }
+    self->_smooth_dx = 0.72f * self->_smooth_dx + 0.28f * target_dx;
+    self->_smooth_dy = 0.72f * self->_smooth_dy + 0.28f * target_dy;
+    if (std::fabs(self->_smooth_dx) < 0.25f && target_dx == 0.0f) self->_smooth_dx = 0.0f;
+    if (std::fabs(self->_smooth_dy) < 0.25f && target_dy == 0.0f) self->_smooth_dy = 0.0f;
+
+    const int32_t ox = base_ofs + static_cast<int32_t>(std::lround(self->_smooth_dx));
+    const int32_t oy = base_ofs + static_cast<int32_t>(std::lround(self->_smooth_dy));
+    if (ox != self->_applied_ofs_x) {
+        self->_applied_ofs_x = ox;
+        lv_image_set_offset_x(self->_img_obj, ox);
+    }
+    if (oy != self->_applied_ofs_y) {
+        self->_applied_ofs_y = oy;
+        lv_image_set_offset_y(self->_img_obj, oy);
+    }
+
+    // 2. Smoothly animate rotation toward (portal_base + manual_rot_offset)
+    const bool portal_active = (active == MotionMode::PORTAL);
+    self->_portal_base_rot_deg = portal_active ? (-imu.gravity_angle_deg) : 0.0f;
+
+    if (self->_dial_active) {
+        // Real-time tracking while finger drags outer ring
+        self->_smooth_rot_deg = self->_portal_base_rot_deg + self->_manual_rot_offset;
+        self->applyPhotoRotationDeg(self->_smooth_rot_deg, false);
+        return;
+    }
+
+    // When Portal horizontal lock is active, smoothly decay manual_rot_offset back to 0 (~300ms)
+    if (portal_active && self->_manual_rot_offset != 0.0f) {
+        self->_manual_rot_offset *= 0.82f;
+        if (std::fabs(self->_manual_rot_offset) < 0.8f) {
+            self->_manual_rot_offset = 0.0f;
+        }
+    }
+
+    const float target_deg = self->_portal_base_rot_deg + self->_manual_rot_offset;
+    float diff = wrapDeg180(target_deg - self->_smooth_rot_deg);
+
+    if (std::fabs(diff) >= 1.5f) {
+        // Rate-limited ease-out (max 12 deg per 40ms tick) for smooth transition on lift/lay-down
+        float step = diff * 0.22f;
+        if (step > 12.0f) step = 12.0f;
+        if (step < -12.0f) step = -12.0f;
+        self->_smooth_rot_deg += step;
+        while (self->_smooth_rot_deg < 0.0f) self->_smooth_rot_deg += 360.0f;
+        while (self->_smooth_rot_deg >= 360.0f) self->_smooth_rot_deg -= 360.0f;
+        self->applyPhotoRotationDeg(self->_smooth_rot_deg, false);
+    } else if (!portal_active && self->_manual_rot_offset == 0.0f && self->_applied_rot_ddeg != 0) {
+        self->_smooth_rot_deg = 0.0f;
+        self->applyPhotoRotationDeg(0.0f, true);
     }
 }
 
