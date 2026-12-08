@@ -5,6 +5,7 @@
  */
 
 #include "bsp/esp-bsp.h"
+#include "bsp/touch.h"
 #include "esp_brookesia.hpp"
 #include "boost/thread.hpp"
 #include "orb_sys.hpp"
@@ -40,8 +41,45 @@ extern "C" void app_main(void)
     display_config.touch_flags.mirror_x = 1;
     display_config.touch_flags.mirror_y = 1;
 
-    lv_display_t *disp = bsp_display_start_with_config(&display_config);
+    ESP_ERROR_CHECK(esp_lv_adapter_init(&display_config.lv_adapter_cfg));
+    esp_lcd_panel_handle_t lcd_panel = nullptr;
+    esp_lcd_panel_io_handle_t lcd_io = nullptr;
+    const bsp_display_config_t hw_disp_cfg = {
+        .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_V_RES * BSP_LCD_BITS_PER_PIXEL / 8,
+    };
+    ESP_ERROR_CHECK(bsp_display_new(&hw_disp_cfg, &lcd_panel, &lcd_io));
+
+    esp_lv_adapter_display_config_t lv_disp_cfg = {};
+    lv_disp_cfg.panel = lcd_panel;
+    lv_disp_cfg.panel_io = lcd_io;
+    lv_disp_cfg.profile.interface = ESP_LV_ADAPTER_PANEL_IF_OTHER;
+    lv_disp_cfg.profile.rotation = display_config.rotation;
+    lv_disp_cfg.profile.hor_res = BSP_LCD_H_RES;
+    lv_disp_cfg.profile.ver_res = BSP_LCD_V_RES;
+    lv_disp_cfg.profile.buffer_height = 50;
+    lv_disp_cfg.profile.use_psram = true;
+    lv_disp_cfg.profile.enable_ppa_accel = false;
+    lv_disp_cfg.profile.require_double_buffer = true;
+    lv_disp_cfg.tear_avoid_mode = display_config.tear_avoid_mode;
+
+    lv_display_t *disp = esp_lv_adapter_register_display(&lv_disp_cfg);
     ESP_UTILS_CHECK_NULL_EXIT(disp, "Start display failed");
+    lv_display_add_event_cb(disp, [](lv_event_t *e) {
+        lv_area_t *area = static_cast<lv_area_t *>(lv_event_get_param(e));
+        area->x1 = (area->x1 >> 1) << 1;
+        area->y1 = (area->y1 >> 1) << 1;
+        area->x2 = ((area->x2 >> 1) << 1) + 1;
+        area->y2 = ((area->y2 >> 1) << 1) + 1;
+    }, LV_EVENT_INVALIDATE_AREA, nullptr);
+
+    esp_lcd_touch_handle_t tp = nullptr;
+    ESP_ERROR_CHECK(bsp_touch_new(&display_config, &tp));
+    const esp_lv_adapter_touch_config_t touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    lv_indev_t *indev = esp_lv_adapter_register_touch(&touch_cfg);
+    orb_sys::registerDisplayHandles(lcd_panel, lcd_io, indev);
+
+    ESP_ERROR_CHECK(bsp_display_brightness_init());
+    ESP_ERROR_CHECK(esp_lv_adapter_start());
     ESP_UTILS_CHECK_ERROR_EXIT(bsp_display_backlight_on(), "Turn on display backlight failed");
 
     /* Configure GUI lock */

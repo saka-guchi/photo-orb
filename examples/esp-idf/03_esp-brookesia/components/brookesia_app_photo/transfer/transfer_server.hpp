@@ -55,6 +55,8 @@ private:
     static esp_err_t handlePhotoPutWildcard(httpd_req_t *req);
     static esp_err_t handlePhotoDeleteWildcard(httpd_req_t *req);
     static esp_err_t handleStopTransfer(httpd_req_t *req);
+    static esp_err_t handleGetAlbumUrl(httpd_req_t *req);
+    static esp_err_t handlePostAlbumUrl(httpd_req_t *req);
 
     bool checkAuthHeader(httpd_req_t *req);
     void setLiveState(const char *status_text);

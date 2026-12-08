@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_brookesia.hpp"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_ops.h"
 
 namespace orb_sys {
 
@@ -47,9 +49,25 @@ struct StorageStats {
     size_t photo_count;
 };
 
+struct WifiApEntry {
+    char ssid[33];
+    int8_t rssi;
+    bool open;
+};
+
+struct WifiStaInfo {
+    bool connected;
+    bool has_saved;
+    char saved_ssid[33];
+    char connected_ssid[33];
+    char ip_str[20];
+    int8_t rssi;
+};
+
 using StorageStatsProvider = StorageStats (*)();
 
 void initNvsOnce(void);
+void registerDisplayHandles(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t io, lv_indev_t *indev);
 void configureInternalDmaDrawBuffers(lv_display_t *disp);
 bool applyRoundStylesheet(esp_brookesia::systems::phone::Phone &phone);
 void startSystemServices(esp_brookesia::systems::phone::Phone &phone);
@@ -75,12 +93,36 @@ inline const char *tr(const char *ja, const char *en)
 }
 
 ImuState getImuState(void);
+void setImuSuspended(bool suspend);
 
 BatteryInfo getBatteryInfo(void);
 bool isLowBatteryDimActive(void);
 
+using PreSleepCallback = void (*)(void *ctx);
+void registerPreSleepCallback(PreSleepCallback cb, void *ctx);
+
 void setWifiStatus(esp_brookesia::systems::phone::StatusBar::WifiState state, const char *desc);
 void getWifiDescription(char *buf, size_t buf_size);
+bool isWifiActive(void);
+
+void setPowerSaveInhibit(bool inhibit);
+
+// Wi-Fi STA credentials & runtime control (coexists cleanly with PhotoApp AP mode)
+WifiStaInfo getWifiStaInfo(void);
+bool wifiStaSaveCredentials(const char *ssid, const char *password);
+bool wifiStaGetSavedPassword(const char *ssid, char *pass_buf, size_t pass_buf_size);
+void wifiStaClearCredentials(void);
+void wifiStaStartAutoConnect(void);
+bool wifiStaScan(WifiApEntry *out_list, size_t max_entries, size_t *out_count);
+bool wifiStaConnect(const char *ssid, const char *password, uint32_t timeout_ms,
+                    char *out_err = nullptr, size_t out_err_size = 0);
+bool wifiStaConnectSaved(uint32_t timeout_ms, char *out_err = nullptr, size_t out_err_size = 0);
+void wifiStaDisconnect(void);
+
+// Google Photos shared album URL (NVS + optional Kconfig build-time default)
+bool getGooglePhotosUrl(char *buf, size_t buf_size);
+bool setGooglePhotosUrl(const char *url);
+bool hasDefaultGooglePhotosUrl(void);
 
 void registerStorageStatsProvider(StorageStatsProvider provider);
 StorageStats getStorageStats(void);

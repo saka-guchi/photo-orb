@@ -31,6 +31,9 @@ LV_FONT_DECLARE(orb_font_jp_16);
 #define ORB_ICON_PLUS        "\xEE\xA4\x93"
 #define ORB_ICON_GLOBE       "\xEE\xA4\x94"
 #define ORB_ICON_COMPASS     "\xEE\xA4\x95"
+#define ORB_ICON_CLOUD_DOWN  "\xEE\xA4\x96"
+#define ORB_ICON_LOCK        "\xEE\xA4\x97"
+#define ORB_ICON_REFRESH     "\xEE\xA4\x98"
 
 #define ORB_BULLET           "\xE2\x80\xA2"
 

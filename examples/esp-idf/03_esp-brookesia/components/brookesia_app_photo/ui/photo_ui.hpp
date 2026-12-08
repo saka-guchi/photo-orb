@@ -5,6 +5,7 @@
 #include "lvgl.h"
 #include "decoder/photo_decoder.hpp"
 #include "storage/photo_store.hpp"
+#include "transfer/google_photos_sync.hpp"
 #include "transfer/transfer_server.hpp"
 
 namespace photo_app {
@@ -32,6 +33,7 @@ private:
         CONFIRM_DELETE,
         CONFIRM_DELETE_ALL,
         TRANSFER,
+        GOOGLE_SYNC,
     };
 
     void showView(ViewId view);
@@ -45,6 +47,10 @@ private:
     void startTransferMode(void);
     void stopTransferMode(void);
     void refreshTransferUi(void);
+
+    void startGoogleSync(void);
+    void stopGoogleSync(bool return_to_photos);
+    void refreshGoogleSyncUi(void);
 
     void showHintOnce(void);
     void hideHint(void);
@@ -64,6 +70,7 @@ private:
     static void onImuTimer(lv_timer_t *t);
     static void onOverlayTimer(lv_timer_t *t);
     static void onTransferTickTimer(lv_timer_t *t);
+    static void onSyncTickTimer(lv_timer_t *t);
     static void onHintTimer(lv_timer_t *t);
     static void onServerStateChanged(void *user_data);
     static void onServerStopRequested(void *user_data);
@@ -74,6 +81,7 @@ private:
 
     PhotoDecoder _decoder;
     TransferServer _server;
+    GooglePhotosSync _gphoto_sync;
     std::vector<PhotoMeta> _photos;
     size_t _index = 0;
     AppPrefs _prefs;
@@ -96,6 +104,7 @@ private:
     lv_obj_t *_view_empty = nullptr;
     lv_obj_t *_lbl_empty_msg = nullptr;
     lv_obj_t *_lbl_empty_add = nullptr;
+    lv_obj_t *_lbl_empty_sync = nullptr;
 
     // 2. VIEW_PHOTO + overlay + outer progress arc + hint pill
     lv_obj_t *_view_photo = nullptr;
@@ -124,6 +133,7 @@ private:
     lv_obj_t *_lbl_intervals[4] = {};
     lv_obj_t *_lbl_btn_motion = nullptr;
     lv_obj_t *_lbl_btn_add = nullptr;
+    lv_obj_t *_lbl_btn_gsync = nullptr;
     lv_obj_t *_lbl_btn_del = nullptr;
     lv_obj_t *_lbl_btn_del_all = nullptr;
 
@@ -152,6 +162,15 @@ private:
     lv_obj_t *_lbl_tx_storage = nullptr;
     std::string _tx_qr_ssid;
 
+    // 6. VIEW_GOOGLE_SYNC
+    lv_obj_t *_view_gsync = nullptr;
+    lv_obj_t *_lbl_sync_hdr = nullptr;
+    lv_obj_t *_lbl_sync_status = nullptr;
+    lv_obj_t *_bar_sync = nullptr;
+    lv_obj_t *_lbl_sync_detail = nullptr;
+    lv_obj_t *_lbl_sync_btn_icon = nullptr;
+    uint32_t _sync_done_tick = 0;
+
     // IMU / Motion runtime state
     lv_timer_t *_imu_timer = nullptr;
     int32_t _applied_ofs_x = 0;
@@ -169,6 +188,7 @@ private:
     lv_timer_t *_slideshow_timer = nullptr;
     lv_timer_t *_overlay_timer = nullptr;
     lv_timer_t *_transfer_timer = nullptr;
+    lv_timer_t *_sync_timer = nullptr;
     lv_timer_t *_hint_timer = nullptr;
 };
 

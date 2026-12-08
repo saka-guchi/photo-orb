@@ -124,6 +124,9 @@ std::string PhotoStore::serializeMetaJson(const PhotoMeta &m)
     cJSON_AddStringToObject(obj, "memo", m.memo.c_str());
     cJSON_AddNumberToObject(obj, "fade_percent", m.fade_percent);
     cJSON_AddNumberToObject(obj, "jpeg_bytes", static_cast<double>(m.jpeg_bytes));
+    if (!m.source_hash.empty()) {
+        cJSON_AddStringToObject(obj, "source_hash", m.source_hash.c_str());
+    }
     char *printed = cJSON_PrintUnformatted(obj);
     std::string res = printed ? printed : "{}";
     if (printed) {
@@ -248,6 +251,7 @@ bool PhotoStore::loadMetaFileLocked(const std::string &id, size_t jpg_bytes, Pho
     setJsonStrField(root, "iso", out_meta.iso, 16);
     setJsonStrField(root, "date", out_meta.date, 24);
     setJsonStrField(root, "memo", out_meta.memo, 80);
+    setJsonStrField(root, "source_hash", out_meta.source_hash, 24);
 
     out_meta.has_exif_json = !out_meta.camera.empty() || !out_meta.lens.empty() ||
                              !out_meta.focal_length.empty() || !out_meta.aperture.empty() ||
@@ -424,6 +428,7 @@ bool PhotoStore::saveFromTmpJpeg(const std::string &tmp_jpg_path,
     setJsonStrField(root, "iso", m.iso, 16);
     setJsonStrField(root, "date", m.date, 24);
     setJsonStrField(root, "memo", m.memo, 80);
+    setJsonStrField(root, "source_hash", m.source_hash, 24);
     cJSON *fp = cJSON_GetObjectItemCaseSensitive(root, "fade_percent");
     if (cJSON_IsNumber(fp)) {
         m.fade_percent = std::max(0, std::min(100, fp->valueint));
@@ -586,6 +591,45 @@ bool PhotoStore::deletePhoto(const std::string &id)
     _photos.erase(it);
     xSemaphoreGive(_mutex);
     return true;
+}
+
+bool PhotoStore::deleteOldestPhoto(void)
+{
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    if (_photos.empty()) {
+        xSemaphoreGive(_mutex);
+        return false;
+    }
+    std::string id = _photos.front().id;
+    std::remove(makeJpegPath(id).c_str());
+    std::remove(makeJsonPath(id).c_str());
+    _photos.erase(_photos.begin());
+    xSemaphoreGive(_mutex);
+    ESP_LOGI(TAG, "Auto-rotated oldest photo %s", id.c_str());
+    return true;
+}
+
+bool PhotoStore::hasSourceHash(const std::string &hash)
+{
+    PhotoMeta dummy;
+    return findBySourceHash(hash, dummy);
+}
+
+bool PhotoStore::findBySourceHash(const std::string &hash, PhotoMeta &out_meta)
+{
+    if (hash.empty()) {
+        return false;
+    }
+    xSemaphoreTake(_mutex, portMAX_DELAY);
+    for (const auto &p : _photos) {
+        if (p.source_hash == hash) {
+            out_meta = p;
+            xSemaphoreGive(_mutex);
+            return true;
+        }
+    }
+    xSemaphoreGive(_mutex);
+    return false;
 }
 
 size_t PhotoStore::deleteAllPhotos(void)

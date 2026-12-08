@@ -1,0 +1,10 @@
+menu "PhotoOrb System Configuration"
+
+config ORB_DEFAULT_GPHOTO_URL
+    string "Default Google Photos Shared Album URL"
+    default ""
+    help
+        Optional build-time default Google Photos shared album URL
+        (e.g. https://photos.app.goo.gl/...). Used when no URL is saved in NVS.
+
+endmenu

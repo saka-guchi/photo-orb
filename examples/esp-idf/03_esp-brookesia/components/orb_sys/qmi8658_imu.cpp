@@ -1,5 +1,6 @@
 #include "orb_sys.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include "bsp/esp-bsp.h"
@@ -40,6 +41,8 @@ constexpr uint32_t POLL_MS = 20;                      // 50 Hz
 i2c_master_dev_handle_t s_imu_dev = nullptr;
 bool s_imu_ready = false;
 bool s_imu_task_started = false;
+std::atomic<bool> s_imu_suspended{false};
+bool s_imu_hw_sleeping = false;
 SemaphoreHandle_t s_imu_mutex = nullptr;
 ImuState s_state = {};
 
@@ -153,6 +156,22 @@ void imuPollTask(void *arg)
     int64_t prev_us = esp_timer_get_time();
 
     while (true) {
+        if (s_imu_suspended.load()) {
+            if (!s_imu_hw_sleeping) {
+                writeReg(REG_CTRL7, 0x00); // Power down accel + gyro
+                s_imu_hw_sleeping = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        if (s_imu_hw_sleeping) {
+            writeReg(REG_CTRL7, 0x03); // Re-enable accel + gyro
+            s_imu_hw_sleeping = false;
+            filter_inited = false;
+            prev_us = esp_timer_get_time();
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+
         uint8_t raw[12] = {};
         if (readRegs(REG_AX_L, raw, sizeof(raw)) == ESP_OK) {
             const int16_t raw_ax = static_cast<int16_t>((static_cast<uint16_t>(raw[1]) << 8) | raw[0]);
@@ -254,6 +273,11 @@ ImuState getImuState(void)
         xSemaphoreGive(s_imu_mutex);
     }
     return copy;
+}
+
+void setImuSuspended(bool suspend)
+{
+    s_imu_suspended.store(suspend);
 }
 
 } // namespace orb_sys

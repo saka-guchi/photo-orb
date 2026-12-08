@@ -650,6 +650,23 @@
           <div class="hint" data-i18n="galleryLocked">本体内の写真を表示するには 2 桁コードで認証してください。</div>
         </div>
       </div>
+
+      <!-- Google Photos Shared Album Sync URL -->
+      <div class="card" id="gphotoCard">
+        <div class="card-header">
+          <h2 class="card-title" data-i18n="gphotoTitle">Google フォト共有アルバム同期</h2>
+          <span id="gphotoBadge" class="badge" data-i18n="gphotoUnset">未登録</span>
+        </div>
+        <div class="hint" data-i18n="gphotoHint">共有アルバムのリンク（https://photos.app.goo.gl/... または https://photos.google.com/share/...）を貼り付けて保存すると、実機の「Google フォト同期」から一括取得できます。</div>
+        <div class="field">
+          <input type="text" id="albumUrlInput" maxlength="256" placeholder="https://photos.app.goo.gl/..." data-i18n-placeholder="phAlbumUrl" disabled />
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn primary sm" id="btnSaveAlbumUrl" disabled data-i18n="btnSaveUrl">URLを保存</button>
+          <button type="button" class="btn sm" id="btnClearAlbumUrl" disabled data-i18n="btnClearUrl">クリア</button>
+        </div>
+        <div id="albumUrlFeedback" class="hint"></div>
+      </div>
     </section>
   </main>
 
@@ -803,6 +820,18 @@
           cnaHint: "写真を選べない場合は Safari で http://192.168.4.1 を開いてください",
           copyUrl: "URLをコピー",
           copiedUrl: "コピー済",
+          gphotoTitle: "Google フォト共有アルバム同期",
+          gphotoHint: "共有アルバムのリンク（https://photos.app.goo.gl/... または https://photos.google.com/share/...）を貼り付けて保存すると、実機の「Google フォト同期」から一括取得できます。",
+          gphotoUnset: "未登録",
+          gphotoSet: "登録済",
+          phAlbumUrl: "https://photos.app.goo.gl/...",
+          btnSaveUrl: "URLを保存",
+          btnClearUrl: "クリア",
+          urlSaving: "保存中...",
+          urlSaved: "共有アルバム URL を本体に保存しました。",
+          urlCleared: "共有アルバム URL をクリアしました。",
+          urlInvalid: "https://photos.app.goo.gl/... または https://photos.google.com/share/... の形式で入力してください。",
+          urlSaveFail: "保存失敗（{status}）: {detail}",
         },
         en: {
           subtitle: "520×520 Parallax AMOLED",
@@ -885,6 +914,18 @@
           cnaHint: "Can't select photos? Open http://192.168.4.1 in Safari",
           copyUrl: "Copy URL",
           copiedUrl: "Copied!",
+          gphotoTitle: "Google Photos Shared Album Sync",
+          gphotoHint: "Paste a shared album link (https://photos.app.goo.gl/... or https://photos.google.com/share/...) and save it, then run Google Photos Sync on the device.",
+          gphotoUnset: "Not Set",
+          gphotoSet: "Saved",
+          phAlbumUrl: "https://photos.app.goo.gl/...",
+          btnSaveUrl: "Save URL",
+          btnClearUrl: "Clear",
+          urlSaving: "Saving...",
+          urlSaved: "Shared album URL saved to device.",
+          urlCleared: "Shared album URL cleared.",
+          urlInvalid: "Must start with https://photos.app.goo.gl/ or https://photos.google.com/share/.",
+          urlSaveFail: "Save failed ({status}): {detail}",
         },
       };
 
@@ -1650,6 +1691,12 @@
         authBadge.textContent = authed ? t("authOk") : t("authLocked");
         authBadge.className = "badge " + (authed ? "ok" : "warn");
         btnRefreshGallery.disabled = !authed;
+        const albumUrlInput = document.getElementById("albumUrlInput");
+        const btnSaveAlbumUrl = document.getElementById("btnSaveAlbumUrl");
+        const btnClearAlbumUrl = document.getElementById("btnClearAlbumUrl");
+        if (albumUrlInput) albumUrlInput.disabled = !authed;
+        if (btnSaveAlbumUrl) btnSaveAlbumUrl.disabled = !authed;
+        if (btnClearAlbumUrl) btnClearAlbumUrl.disabled = !authed;
         if (!authed) {
           authSessionNote.textContent = "";
           clearGalleryBlobUrls();
@@ -1669,7 +1716,10 @@
             setAuthenticatedUi(false);
           } else {
             setAuthenticatedUi(Boolean(data.authenticated));
-            if (data.authenticated) await refreshGallery();
+            if (data.authenticated) {
+              await refreshGallery();
+              await refreshAlbumUrl();
+            }
           }
         } catch {
           connBadge.textContent = t("connUnreachable");
@@ -1899,6 +1949,7 @@
             authSessionNote.textContent = t("authSuccess", { sec: res.data.expires_in_sec });
             setAuthenticatedUi(true);
             await refreshGallery();
+            await refreshAlbumUrl();
           } else if (res.status === 429) {
             codeInput.value = "";
             authFeedback.textContent = t("authLockedMsg", { sec: res.data.retry_after_sec });
@@ -2012,6 +2063,78 @@
             }, 2000);
           }
         });
+      }
+
+      const albumUrlInputEl = document.getElementById("albumUrlInput");
+      const btnSaveAlbumUrlEl = document.getElementById("btnSaveAlbumUrl");
+      const btnClearAlbumUrlEl = document.getElementById("btnClearAlbumUrl");
+      const gphotoBadgeEl = document.getElementById("gphotoBadge");
+      const albumUrlFeedbackEl = document.getElementById("albumUrlFeedback");
+
+      function updateAlbumBadge(url) {
+        if (!gphotoBadgeEl) return;
+        const has = Boolean(url && url.trim().length > 0);
+        gphotoBadgeEl.textContent = has ? t("gphotoSet") : t("gphotoUnset");
+        gphotoBadgeEl.className = "badge " + (has ? "ok" : "");
+      }
+
+      async function refreshAlbumUrl() {
+        if (!state.token || !albumUrlInputEl) return;
+        try {
+          const res = await fetch(`${baseUrl}/api/album-url`, {
+            headers: { "X-Auth-Token": state.token },
+          });
+          if (res.status === 200) {
+            const data = await res.json();
+            albumUrlInputEl.value = data.url || "";
+            updateAlbumBadge(data.url || "");
+          }
+        } catch {}
+      }
+
+      async function saveAlbumUrlValue(urlVal) {
+        if (!state.token) return;
+        const trimmed = (urlVal || "").trim();
+        if (trimmed && !trimmed.startsWith("https://photos.app.goo.gl/") && !trimmed.startsWith("https://photos.google.com/share/")) {
+          if (albumUrlFeedbackEl) albumUrlFeedbackEl.textContent = t("urlInvalid");
+          return;
+        }
+        if (btnSaveAlbumUrlEl) btnSaveAlbumUrlEl.disabled = true;
+        if (btnClearAlbumUrlEl) btnClearAlbumUrlEl.disabled = true;
+        if (albumUrlFeedbackEl) albumUrlFeedbackEl.textContent = t("urlSaving");
+        try {
+          const res = await fetch(`${baseUrl}/api/album-url`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Auth-Token": state.token,
+            },
+            body: JSON.stringify({ url: trimmed }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 200) {
+            if (albumUrlInputEl) albumUrlInputEl.value = data.url || "";
+            updateAlbumBadge(data.url || "");
+            if (albumUrlFeedbackEl) albumUrlFeedbackEl.textContent = trimmed ? t("urlSaved") : t("urlCleared");
+          } else if (res.status === 401) {
+            setSavedToken("");
+            setAuthenticatedUi(false);
+          } else {
+            if (albumUrlFeedbackEl) albumUrlFeedbackEl.textContent = t("urlSaveFail", { status: res.status, detail: data.error || "" });
+          }
+        } catch (err) {
+          if (albumUrlFeedbackEl) albumUrlFeedbackEl.textContent = t("connErrMsg", { msg: err.message });
+        } finally {
+          if (btnSaveAlbumUrlEl) btnSaveAlbumUrlEl.disabled = !state.token;
+          if (btnClearAlbumUrlEl) btnClearAlbumUrlEl.disabled = !state.token;
+        }
+      }
+
+      if (btnSaveAlbumUrlEl) {
+        btnSaveAlbumUrlEl.addEventListener("click", () => saveAlbumUrlValue(albumUrlInputEl ? albumUrlInputEl.value : ""));
+      }
+      if (btnClearAlbumUrlEl) {
+        btnClearAlbumUrlEl.addEventListener("click", () => saveAlbumUrlValue(""));
       }
 
       // ---------- Init ----------

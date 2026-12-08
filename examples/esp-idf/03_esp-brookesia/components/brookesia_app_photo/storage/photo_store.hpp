@@ -24,6 +24,7 @@ struct PhotoMeta {
     int fade_percent = 0;
     size_t jpeg_bytes = 0;
     bool has_exif_json = false;
+    std::string source_hash;
 };
 
 struct StorageInfo {
@@ -79,6 +80,9 @@ public:
 
     bool updateMeta(const std::string &id, const char *patch_json, size_t patch_len, PhotoMeta &out_meta, int &out_http_status);
     bool deletePhoto(const std::string &id);
+    bool deleteOldestPhoto(void);
+    bool hasSourceHash(const std::string &hash);
+    bool findBySourceHash(const std::string &hash, PhotoMeta &out_meta);
     size_t deleteAllPhotos(void);
 
     void sweepTmpFiles(void);

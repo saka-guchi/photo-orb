@@ -26,7 +26,7 @@
   - `esp_lv_adapter` 描画バッファは PSRAM 上のダブルバッファ（`buffer_height = 50`, `466 × 50 × 2 × 2 = 93,200 bytes` ≈ `91.0 KiB`）。
 - **入力・ハードウェア能力 (`esp32_s3_touch_amoled_1_75c.h` / `orb_sys`)**:
   - `BSP_CAPS_SDCARD = 0`、`BSP_CAPS_BUTTONS = 0`（タッチ操作は CST9217 I2C タッチ専用）。
-  - **BOOT ボタン（GPIO 0、内部プルアップ・Active Low）短押し**: `orb_sys` が全画面共通で 40ms デバウンス監視し、**ディスプレイのスリープ ON / OFF**（`manual_sleep`）をトグルする。スリープ ON 時は AMOLED 輝度 0＋純黒遮蔽＋LVGL タッチ入力無効化＋スライドショー/IMU タイマー一時停止を行い、再押下時に設定輝度へ復帰・画面再描画・無操作スリープタイマーリセットを行う（自動スリープ中の押下時は復帰動作）。
+  - **BOOT ボタン（GPIO 0、内部プルアップ・Active Low）短押し**: `orb_sys` が全画面共通で 40ms デバウンス監視し、**ESP32-S3 ハードウェア Light Sleep（`esp_light_sleep_start()` + GPIO 0 低レベルウェイク）** へ移行する。スリープ突入前に Wi-Fi 完全停止・QMI8658 IMU パワーダウン（`CTRL7=0x00`）・AMOLED 純黒＋輝度 0・タッチ無効化を行い、再押下時に再起動なしで即復帰する。なお Wi-Fi 通信中（SoftAP 転送・Google フォト同期・Settings Wi-Fi 接続中）に押下された場合は、切断される旨の **Caution モーダル（`×` Cancel / `✓` Yes）** を表示して確認を取る。また通常時は ESP-IDF PM DFS（`240/80 MHz`）・オンデマンド Wi-Fi（同期/設定時のみ接続）・Motion OFF/自動スリープ時の IMU パワーダウンにより省電力化する。
 - **Brookesia ナビゲーションバー / ジェスチャー (`esp_brookesia_phone_manager.cpp`)**:
   - `Manager::processGestureScreenChange()` はアプリの `flags.enable_navigation_gesture == 1` のとき画面下端にインジケータバーを表示する。
   - 完全枠なし 466×466 表示のため、PhotoOrb では `App::Config` で `enable_navigation_gesture = 0`、かつ `status_bar_visual_mode = StatusBar::VisualMode::HIDE`、`navigation_bar_visual_mode = NavigationBar::VisualMode::HIDE` を指定する。
@@ -318,3 +318,25 @@ flowchart TD
 ```
 
 - `main/main.cpp` への変更は、`phone->begin()` 直前に `photo_orb_sys::applyRoundStylesheet(phone)` を呼び、`phone->installAppFromRegistry()` 後に `photo_orb_sys::startStatusMonitor(phone)` を開始する **最小数行のフックのみ** に限定する。これにより、将来 Waveshare の `main.cpp` が更新されてもコンフリクト解消が容易になる。
+
+---
+
+## 8. Wi-Fi STA 共存 & Google フォト共有アルバム同期アーキテクチャ
+
+既存のオフライン SoftAP 転送機能（`TransferServer`）を 100% 維持したまま、インターネット接続（Wi-Fi STA）および Google フォト共有アルバムからの一括同期を実現する。
+
+### 8.1 Wi-Fi STA 共通管理と AP モード共存（`orb_sys/wifi_sta.cpp`）
+
+- **責務分離**: Wi-Fi STA のスキャン・接続・切断・NVS 永続化（`sys_cfg/sta_ssid`, `sys_cfg/sta_pass`）および共有アルバム URL 管理（`sys_cfg/gphoto_url`、ビルド時 Kconfig `CONFIG_ORB_DEFAULT_GPHOTO_URL` フォールバック対応）を `orb_sys` に集約し、`SettingsApp` と `PhotoApp` の双方から疎結合に利用する。
+- **AP / STA 排他ハンドオフ**: 内部 SRAM の断片化・不足を完全に防ぐため、SoftAP 転送モード（`TransferServer::start()`）の起動直前に `orb_sys::wifiStaDisconnect()` で STA と関連 netif をクリーン解放してから `WIFI_MODE_AP` を開始する。また Google フォト同期完了時は、同期開始前に未接続だった STA を自動切断してバッテリーと SRAM を解放する。
+- **省電力制御の分離**: `orb_sys::setPowerSaveInhibit(bool)` を導入し、SoftAP 転送中および Google フォト同期中のみ自動スリープを抑止する。
+
+### 8.2 Google フォト共有アルバム ストリーミング同期（`brookesia_app_photo/transfer/google_photos_sync.cpp`）
+
+- **TLS / PSRAM 予算**: `sdkconfig.defaults` で `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`・`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y`（`DEFAULT_CMN`）・`CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y` を有効化し、TLS セッション用バッファを PSRAM 側へ逃がすことで LVGL 描画と共存させる。
+- **低メモリ HTML ストリームパース**: `esp_http_client_perform()`（`esp_crt_bundle_attach`, `Accept-Encoding: identity`, リダイレクト自動追従）の `HTTP_EVENT_ON_DATA` でチャンク受信しながら、`384 B` のオーバーラップ付きスライディングウィンドウで `https://lh3.googleusercontent.com/...` URL を逐次抽出（アバター `/a/`, `/a-/` 等を除外、最大 `100` 枚）し、HTML 全体を RAM に保持しない。
+- **520×520 クロップ直接取得・Exif 抽出（`=d` Range）・重複排除・自動ローテーション**:
+  - 抽出した正規化 URL の末尾に `=w520-h520-c` を付与し、`Accept: image/jpeg` で直接 `520×520` 視差対応 JPEG を LittleFS 一時ファイル（`/littlefs/photos/_gsync.jpg.tmp`）へストリーミング保存。
+  - 併せて正規化 URL 末尾 `=d`（Google 公式仕様で GPS 以外のオリジナル Exif が保持される）に対し `Range: bytes=0-65535` で先頭 `64 KB`（PSRAM バッファ）のみを軽量取得し、`storage/exif_parser.cpp` により JPEG APP1 / HEIC コンテナ内の TIFF/IFD0/ExifIFD からカメラ機種・レンズ・焦点距離・F値・シャッター速度・ISO・撮影日時を抽出してサイドカー JSON へ保存（既存同期済みで Exif 未取得の写真も次回同期時に自動バックフィル）。
+  - 正規化 URL の 64-bit FNV-1a ハッシュ（サイドカー JSON の `source_hash`）で重複判定し、既存一致時は画像ダウンロードをスキップ。
+  - 保存数上限（`500` 枚）または空き容量不足時は `PhotoStore::deleteOldestPhoto()` により最古写真から自動ローテーションした上で `PhotoStore::saveFromTmpJpeg()` で原子的保存を行う。

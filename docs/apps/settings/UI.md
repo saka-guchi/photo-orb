@@ -29,7 +29,8 @@
 | **`VIEW_MODAL_CLOCK`** | 編集モーダル（`draft` 保持） | 下部 `x`（破棄） / `check`（確定）各 `48×48 px` |
 | **`VIEW_MODAL_SLEEP`** | 編集モーダル（`draft` 保持） | 下部 `x`（破棄） / `check`（確定）各 `48×48 px` |
 | **`VIEW_MODAL_BATTERY`** | 閲覧専用詳細モーダル | 下部中央 `arrow-left`（`46×46 px`）→ `VIEW_LIST` |
-| **`VIEW_MODAL_WIFI`** | 閲覧専用詳細モーダル | 下部中央 `arrow-left`（`46×46 px`）→ `VIEW_LIST` |
+| **`VIEW_MODAL_WIFI`** | Wi-Fi STA スキャン・接続・消去モーダル | 縦スクロール + 下部中央 `arrow-left`（`46×46 px`）→ `VIEW_LIST` |
+| **`VIEW_MODAL_WIFI_PASS`** | Wi-Fi パスワード入力モーダル（無枠 `textarea` + 暗色キーボード） | 下部 `x`（取消） / `check`（接続・NVS 保存）各 `48×48 px` |
 | **`VIEW_MODAL_STORAGE`** | 閲覧専用詳細モーダル（About 併載） | 下部中央 `arrow-left`（`46×46 px`）→ `VIEW_LIST` |
 
 ---
@@ -111,7 +112,7 @@
 | モーダル | 表示内容 |
 | :--- | :--- |
 | **`VIEW_MODAL_BATTERY`** | 残量（`Hero` `"%d%%"`）＋ 電圧・状態（`Spec` `"%umV \| %s"`、低残量減光時は `"(Low dim)"` を `#38BDF8` 表示、未接続/PMU 不可時は `"PMU unavailable"` 等） |
-| **`VIEW_MODAL_WIFI`** | 状態（`Title` `"Off (Idle)"` / `"AP Active"` 等、`orb_sys::getWifiDescription()`）＋ 転送モード案内（`Meta` `"Start Transfer in Photo app"`） |
+| **`VIEW_MODAL_WIFI`** | 現在の接続/保存 SSID・IP 表示、`スキャン / Scan`（2.4GHz 周辺 SSID 検索）・`消去 / Forget` ボタン、検出 SSID リスト（タップでオープン AP は即接続、暗号化 AP は `VIEW_MODAL_WIFI_PASS` へ遷移） |
 | **`VIEW_MODAL_STORAGE`** | マウント状態に応じて `"LittleFS: Open Photo to mount"` または `"Photos: %u \| Used: %u.%u / %u.%u MB"`（`Spec`）＋ ファームウェア情報 `"Orb v1.0 \| IDF %s"`（`Meta` `#A1A1AA`） |
 
 ---

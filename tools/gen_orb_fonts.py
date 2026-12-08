@@ -418,6 +418,27 @@ def icon_compass(c: Canvas24) -> None:
     c.line([(15.5, 8.5), (13.2, 13.2), (8.5, 15.5), (10.8, 10.8), (15.5, 8.5)])
 
 
+def icon_cloud_download(c: Canvas24) -> None:
+    # Lucide cloud-download: cloud arch + downward arrow
+    c.arc(8.0, 13.5, 4.2, 90, 270)
+    c.arc(11.5, 9.5, 5.0, 195, 345)
+    c.arc(16.8, 13.5, 3.8, 285, 90)
+    c.line([(12, 12), (12, 20.5)])
+    c.line([(8.8, 17.5), (12, 20.5), (15.2, 17.5)])
+
+
+def icon_lock(c: Canvas24) -> None:
+    c.round_rect(4.5, 11, 19.5, 20.5, 2.0)
+    c.arc(12, 10, 4.5, 180, 360)
+    c.line([(7.5, 10), (7.5, 11.5)])
+    c.line([(16.5, 10), (16.5, 11.5)])
+
+
+def icon_refresh(c: Canvas24) -> None:
+    c.arc(12, 12, 8.2, 40, 320)
+    c.line([(18.8, 5.2), (19.0, 10.0), (14.2, 9.8)])
+
+
 ICONS: list[tuple[str, Callable[[Canvas24], None]]] = [
     ("arrow-left", icon_arrow_left),
     ("x", icon_x),
@@ -441,6 +462,9 @@ ICONS: list[tuple[str, Callable[[Canvas24], None]]] = [
     ("plus", icon_plus),
     ("globe", icon_globe),
     ("compass", icon_compass),
+    ("cloud-download", icon_cloud_download),
+    ("lock", icon_lock),
+    ("refresh", icon_refresh),
 ]
 
 
@@ -455,12 +479,14 @@ JP_UI_CHARS = (
     "ァアィイゥウェエォオカガキギクグケゲコゴサザシジスズセゼソゾ"
     "タダチヂッツヅテデトドナニヌネノハバパヒビピフブプヘベペホボポ"
     "マミムメモャヤュユョヨラリルレロワヲンヴ"
-    # UI Kanji (Photo, Settings, Motion, Transfer, Modals, Status)
+    # UI Kanji (Photo, Settings, Motion, Transfer, Wi-Fi STA, Google Photos Sync)
     "切替間隔写真追加削除全確認戻取消決定認証接続待機中"
     "画面輝度時計形式言語日本語英語自動消灯電池残量充電満完了"
     "容量保存枚空起動失敗読込破損情報無動作視差水平維持光沢反射"
     "操作本体伏置手首振詳細状態設定時間分秒常時電源未検出約有効"
-    "開始停止終了次前送表示閉開戻元戻不可逆行中機固定傾奥持上縦"
+    "開始停止終了次前送表示閉開戻元不可逆行機固定傾奥持上縦"
+    "同期共有登録検索周辺暗号鍵断忘再試新規済件不足処理取得変更入力"
+    "画像解析更新先選択消去古件数成功通信一境最環見覧"
 )
 
 

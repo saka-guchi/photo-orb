@@ -127,6 +127,9 @@ bool TransferServer::start(NotifyCb on_state_changed, NotifyCb on_stop_requested
     orb_sys::initNvsOnce();
     PhotoStore::instance().mount();
 
+    // Ensure any active Wi-Fi STA session is cleanly released before starting SoftAP
+    orb_sys::wifiStaDisconnect();
+
     ESP_LOGI(TAG, "Heap before Wi-Fi start: INT=%u (max %u) DMA=%u (max %u)",
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
@@ -255,6 +258,8 @@ bool TransferServer::start(NotifyCb on_state_changed, NotifyCb on_stop_requested
         { .uri = "/api/photos/*", .method = HTTP_GET, .handler = handlePhotoGetWildcard, .user_ctx = this },
         { .uri = "/api/photos/*", .method = HTTP_PUT, .handler = handlePhotoPutWildcard, .user_ctx = this },
         { .uri = "/api/photos/*", .method = HTTP_DELETE, .handler = handlePhotoDeleteWildcard, .user_ctx = this },
+        { .uri = "/api/album-url", .method = HTTP_GET, .handler = handleGetAlbumUrl, .user_ctx = this },
+        { .uri = "/api/album-url", .method = HTTP_POST, .handler = handlePostAlbumUrl, .user_ctx = this },
         { .uri = "/api/transfer/stop", .method = HTTP_POST, .handler = handleStopTransfer, .user_ctx = this },
     };
     for (const auto &u : uris) {
@@ -274,6 +279,7 @@ bool TransferServer::start(NotifyCb on_state_changed, NotifyCb on_stop_requested
     xSemaphoreGive(_state_mutex);
 
     std::string wifi_desc = "AP: " + _ssid;
+    orb_sys::setPowerSaveInhibit(true);
     orb_sys::setWifiStatus(esp_brookesia::systems::phone::StatusBar::WifiState::SIGNAL_3, wifi_desc.c_str());
 
     ESP_LOGI(TAG, "TransferServer started: SSID=%s, code=%s (Heap after: INT=%u DMA=%u)",
@@ -317,6 +323,7 @@ void TransferServer::stop(void)
     std::remove(UPLOAD_TMP_PATH);
     PhotoStore::instance().sweepTmpFiles();
 
+    orb_sys::setPowerSaveInhibit(false);
     orb_sys::setWifiStatus(esp_brookesia::systems::phone::StatusBar::WifiState::DISCONNECTED, "Off (Idle)");
     ESP_LOGI(TAG, "TransferServer stopped cleanly");
 }
@@ -798,6 +805,95 @@ esp_err_t TransferServer::handleStopTransfer(httpd_req_t *req)
     esp_err_t res = sendJson(req, "200 OK", "{\"stopping\":true}");
     self->notifyUiAsync(true);
     return res;
+}
+
+esp_err_t TransferServer::handleGetAlbumUrl(httpd_req_t *req)
+{
+    auto *self = static_cast<TransferServer *>(req->user_ctx);
+    if (!self->checkAuthHeader(req)) {
+        return sendJson(req, "401 Unauthorized", "{\"error\":\"unauthorized\"}");
+    }
+
+    char url_buf[260] = {};
+    orb_sys::getGooglePhotosUrl(url_buf, sizeof(url_buf));
+
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_AddStringToObject(obj, "url", url_buf);
+    cJSON_AddBoolToObject(obj, "has_default", orb_sys::hasDefaultGooglePhotosUrl());
+    char *printed = cJSON_PrintUnformatted(obj);
+    std::string body = printed ? printed : "{}";
+    if (printed) cJSON_free(printed);
+    cJSON_Delete(obj);
+
+    return sendJson(req, "200 OK", body);
+}
+
+esp_err_t TransferServer::handlePostAlbumUrl(httpd_req_t *req)
+{
+    auto *self = static_cast<TransferServer *>(req->user_ctx);
+    if (!self->checkAuthHeader(req)) {
+        return sendJson(req, "401 Unauthorized", "{\"error\":\"unauthorized\"}");
+    }
+    if (req->content_len <= 0 || req->content_len > 512) {
+        return sendJson(req, "400 Bad Request", "{\"error\":\"bad_request\"}");
+    }
+
+    std::string body(req->content_len, '\0');
+    if (!recvExact(req, &body[0], req->content_len)) {
+        return sendJson(req, "400 Bad Request", "{\"error\":\"recv_failed\"}");
+    }
+
+    cJSON *root = cJSON_ParseWithLength(body.data(), body.size());
+    cJSON *url_item = root ? cJSON_GetObjectItemCaseSensitive(root, "url") : nullptr;
+    if (!cJSON_IsString(url_item) || !url_item->valuestring) {
+        if (root) cJSON_Delete(root);
+        return sendJson(req, "400 Bad Request", "{\"error\":\"missing_url\"}");
+    }
+
+    std::string url = url_item->valuestring;
+    cJSON_Delete(root);
+
+    while (!url.empty() && (url.front() == ' ' || url.front() == '\t' || url.front() == '\r' || url.front() == '\n')) {
+        url.erase(url.begin());
+    }
+    while (!url.empty() && (url.back() == ' ' || url.back() == '\t' || url.back() == '\r' || url.back() == '\n')) {
+        url.pop_back();
+    }
+
+    if (url.size() > 256) {
+        return sendJson(req, "400 Bad Request", "{\"error\":\"url_too_long\"}");
+    }
+    if (!url.empty()) {
+        const bool valid_prefix =
+            (url.rfind("https://photos.app.goo.gl/", 0) == 0) ||
+            (url.rfind("https://photos.google.com/share/", 0) == 0);
+        if (!valid_prefix) {
+            return sendJson(req, "400 Bad Request", "{\"error\":\"invalid_album_url\"}");
+        }
+        for (unsigned char c : url) {
+            if (c <= 0x20 || c > 0x7E) {
+                return sendJson(req, "400 Bad Request", "{\"error\":\"invalid_url_chars\"}");
+            }
+        }
+    }
+
+    if (!orb_sys::setGooglePhotosUrl(url.c_str())) {
+        return sendJson(req, "500 Internal Server Error", "{\"error\":\"nvs_save_failed\"}");
+    }
+
+    char saved_buf[260] = {};
+    orb_sys::getGooglePhotosUrl(saved_buf, sizeof(saved_buf));
+
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_AddStringToObject(obj, "url", saved_buf);
+    cJSON_AddBoolToObject(obj, "saved", true);
+    char *printed = cJSON_PrintUnformatted(obj);
+    std::string resp = printed ? printed : "{}";
+    if (printed) cJSON_free(printed);
+    cJSON_Delete(obj);
+
+    ESP_LOGI(TAG, "Saved Google Photos album URL (%u chars)", static_cast<unsigned>(url.size()));
+    return sendJson(req, "200 OK", resp);
 }
 
 esp_err_t TransferServer::handleCapportApi(httpd_req_t *req)

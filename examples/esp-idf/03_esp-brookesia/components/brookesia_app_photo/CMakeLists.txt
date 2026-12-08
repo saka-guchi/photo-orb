@@ -1,10 +1,12 @@
 set(SRCS
     "esp_brookesia_app_photo.cpp"
     "storage/jpeg_header_check.cpp"
+    "storage/exif_parser.cpp"
     "storage/photo_store.cpp"
     "decoder/photo_decoder.cpp"
     "transfer/auth_session.cpp"
     "transfer/transfer_server.cpp"
+    "transfer/google_photos_sync.cpp"
     "ui/photo_ui.cpp"
     "assets/icon_photo_112_112.c"
 )
@@ -20,6 +22,8 @@ idf_component_register(
         joltwallet__littlefs
         esp_wifi
         esp_http_server
+        esp_http_client
+        mbedtls
         esp_netif
         lwip
         esp_event
@@ -33,10 +37,12 @@ idf_component_register(
 set_source_files_properties(
     "esp_brookesia_app_photo.cpp"
     "storage/jpeg_header_check.cpp"
+    "storage/exif_parser.cpp"
     "storage/photo_store.cpp"
     "decoder/photo_decoder.cpp"
     "transfer/auth_session.cpp"
     "transfer/transfer_server.cpp"
+    "transfer/google_photos_sync.cpp"
     "ui/photo_ui.cpp"
     PROPERTIES COMPILE_FLAGS "-Wno-missing-field-initializers"
 )

@@ -34,6 +34,7 @@
 | **`VIEW_CONFIRM_DELETE`** | 暗幕背景＋無枠確認カード | `#000000` @ `LV_OPA_80` + `#18181B` (`r=22`, `border=0`) | 表示中 1 枚の削除確認モーダル |
 | **`VIEW_CONFIRM_DELETE_ALL`** | 暗幕背景＋無枠確認カード | `#000000` @ `LV_OPA_80` + `#18181B` (`r=22`, `border=0`) | 全写真削除確認モーダル（確認必須） |
 | **`VIEW_TRANSFER`** | 全画面純黒コンテナ＋赤道帯 `368 px` QR・2 桁コード並列レイアウト | `#000000`, `LV_OPA_COVER` | Wi-Fi SoftAP 転送・追加モード（案 A ベース） |
+| **`VIEW_GOOGLE_SYNC`** | 全画面純黒コンテナ＋進捗カード（`#18181B`, `lv_bar`）＋下部取消/戻りボタン | `#000000`, `LV_OPA_COVER` | Google フォト共有アルバム同期の進捗・エラー案内画面 |
 
 ### 2.2 状態遷移図
 
@@ -152,7 +153,8 @@ stateDiagram-v2
      - 見出し: `timer` アイコン ＋ `"Interval"` のみ（選択状態と重複するため右上に現在秒数の数値ラベルは置かない）。
      - 4 段階ピルボタン: `5s` / `10s` / `30s` / `60s`（各高さ **`44 px`**, `radius = LV_RADIUS_CIRCLE`, 選択中 `#0EA5E9`, 未選択 `#27272A`）。即時 `PhotoStore::savePrefs()` 保存＆タイマー同期。
   2. **Motion 設定ボタン**: 幅 **`312 px` × 高さ `46 px`**、`radius = LV_RADIUS_CIRCLE`、`#27272A`、`Motion: <Mode>` → `show_view(VIEW_PHOTO_MOTION)`。
-  3. **写真追加ボタン**: 幅 **`312 px` × 高さ `48 px`**、`radius = LV_RADIUS_CIRCLE`、`#0EA5E9`、`image-plus` アイコン ＋ `"Add Photos"`（ワイドピル明示許可）。押下で `show_view(VIEW_TRANSFER)`。
+  3. **写真追加ボタン**: 幅 **`312 px` × 高さ `48 px`**、`radius = LV_RADIUS_CIRCLE`、`#0EA5E9`、`image-plus` アイコン ＋ `"写真を追加"` / `"Add Photos"`。押下で `show_view(VIEW_TRANSFER)`。
+  3.5. **Google フォト同期ボタン**: 幅 **`312 px` × 高さ `46 px`**、`radius = LV_RADIUS_CIRCLE`、`#27272A`、`cloud-download` アイコン ＋ `"Google フォト同期"` / `"Google Photos"`。押下で `VIEW_GOOGLE_SYNC` へ遷移し STA 同期を開始（設定メニュー全体は `LV_DIR_VER` 縦スクロール＋下部固定暗幕グラデーション＋`46×46` `arrow-left`）。
   4. **削除操作グループ**（2 列並列、幅合計 `312 px`、`gap = 12 px`、高さ **`46 px`**、`radius = LV_RADIUS_CIRCLE`、`--orb-danger` 背景＋`#FDA4AF`、通常操作から `>= 12 px` 離隔）:
      - 左: `trash-2` アイコン ＋ `"Delete Photo"` → `show_view(VIEW_CONFIRM_DELETE)`
      - 右: `flame` アイコン ＋ `"Delete All"` → `show_view(VIEW_CONFIRM_DELETE_ALL)`（確認モーダル必須）

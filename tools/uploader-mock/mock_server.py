@@ -99,6 +99,7 @@ class MockDeviceState:
         self.locked_until = 0.0
         self.next_id = 1
         self.storage_dir = storage_dir
+        self.album_url = ""
         self.photos: dict[str, dict[str, Any]] = {}
         self.images: dict[str, bytes] = {}
         if self.storage_dir is not None:
@@ -222,6 +223,14 @@ def make_handler(state: MockDeviceState, html_path: Path):
                 self._send_json(HTTPStatus.OK, payload)
                 return
 
+            if path == "/api/album-url":
+                if not self._require_auth():
+                    return
+                with state.lock:
+                    url = state.album_url
+                self._send_json(HTTPStatus.OK, {"url": url, "has_default": False})
+                return
+
             if path == "/api/photos":
                 if not self._require_auth():
                     return
@@ -304,6 +313,14 @@ def make_handler(state: MockDeviceState, html_path: Path):
                     )
                 return
 
+            if path == "/api/album-url":
+                if not self._require_auth():
+                    return
+                with state.lock:
+                    url = state.album_url
+                self._send_json(HTTPStatus.OK, {"url": url, "has_default": False})
+                return
+
             if path == "/api/photos":
                 if not self._require_auth():
                     return
@@ -381,6 +398,34 @@ def make_handler(state: MockDeviceState, html_path: Path):
 
                 print(f"[PhotoOrb] Stored photo {pid} ({len(jpeg_data)} B JPEG, fade={fade_val}%).")
                 self._send_json(HTTPStatus.CREATED, saved_meta)
+                return
+
+            if path == "/api/album-url":
+                if not self._require_auth():
+                    return
+                body, status = self._read_body(1024)
+                if body is None:
+                    self._send_json(status, {"error": "bad_request"})
+                    return
+                try:
+                    req = json.loads(body.decode("utf-8"))
+                    url = str(req.get("url", "")).strip()
+                except Exception:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
+                    return
+                if len(url) > 256:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "url_too_long"})
+                    return
+                if url and not (
+                    url.startswith("https://photos.app.goo.gl/")
+                    or url.startswith("https://photos.google.com/share/")
+                ):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_album_url"})
+                    return
+                with state.lock:
+                    state.album_url = url
+                print(f"[PhotoOrb] Saved Google Photos album URL: {url or '(cleared)'}")
+                self._send_json(HTTPStatus.OK, {"url": url, "saved": True})
                 return
 
             if path == "/api/transfer/stop":

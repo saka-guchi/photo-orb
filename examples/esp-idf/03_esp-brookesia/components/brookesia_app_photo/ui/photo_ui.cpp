@@ -295,17 +295,22 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_text_font(hint_lbl, &lv_font_montserrat_12, 0);
 
     // =========================================================================
-    // 2. VIEW_PHOTO_SETTINGS (Central 312px column + bottom 46x46 arrow-left)
+    // 2. VIEW_PHOTO_SETTINGS (Scrollable 312px column + fixed scrim & Back)
     // =========================================================================
     _view_settings = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_COVER);
 
     lv_obj_t *set_col = lv_obj_create(_view_settings);
-    lv_obj_set_size(set_col, 312, LV_SIZE_CONTENT);
-    lv_obj_align(set_col, LV_ALIGN_CENTER, 0, -24);
+    lv_obj_set_size(set_col, 312, orb_ui::SCREEN_SIZE);
+    lv_obj_align(set_col, LV_ALIGN_TOP_MID, 0, 0);
     orb_ui::styleFlatContainer(set_col, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
-    lv_obj_set_style_pad_row(set_col, 12, 0);
+    lv_obj_add_flag(set_col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(set_col, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(set_col, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_pad_top(set_col, 48, 0);
+    lv_obj_set_style_pad_bottom(set_col, 96, 0);
+    lv_obj_set_style_pad_row(set_col, 14, 0);
     lv_obj_set_flex_flow(set_col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(set_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(set_col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     // 2.1 Interval card (#18181B, r=22, border=0)
     lv_obj_t *int_card = lv_obj_create(set_col);
@@ -382,6 +387,15 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
             if (self) self->startTransferMode();
         }, this, &_lbl_btn_add);
 
+    // 2.25 Google Photos Sync button (312 x 46, #27272A, cloud-download icon)
+    orb_ui::makeCapsuleBtn(
+        set_col, 312, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_CLOUD_DOWN, "Google Photos", &orb_font_jp_16, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->startGoogleSync();
+        }, this, &_lbl_btn_gsync);
+
     // 2.3 Delete row (2 columns, gap = 12px, height = 46px, danger rose)
     lv_obj_t *del_row = lv_obj_create(set_col);
     lv_obj_set_size(del_row, 312, LV_SIZE_CONTENT);
@@ -406,7 +420,16 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
             if (self) self->showView(ViewId::CONFIRM_DELETE_ALL);
         }, this, &_lbl_btn_del_all);
 
-    // 2.4 Bottom center circular arrow-left (46x46)
+    // 2.4 Fixed bottom scrim + circular arrow-left (46x46)
+    static lv_grad_dsc_t s_set_scrim_grad;
+    orb_ui::initBottomScrimGrad(s_set_scrim_grad, LV_OPA_COVER);
+    lv_obj_t *set_scrim = lv_obj_create(_view_settings);
+    lv_obj_set_size(set_scrim, orb_ui::SCREEN_SIZE, 86);
+    lv_obj_align(set_scrim, LV_ALIGN_BOTTOM_MID, 0, 0);
+    orb_ui::styleFlatContainer(set_scrim, orb_ui::COL_BG, LV_OPA_COVER, 0, 0);
+    lv_obj_set_style_bg_grad(set_scrim, &s_set_scrim_grad, 0);
+    lv_obj_clear_flag(set_scrim, LV_OBJ_FLAG_CLICKABLE);
+
     lv_obj_t *btn_set_back = orb_ui::makeCircleIconBtn(
         _view_settings, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
         ORB_ICON_ARROW_LEFT, orb_ui::COL_TEXT_PRIMARY,
@@ -414,7 +437,7 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (self) self->showView(ViewId::PHOTO);
         }, this);
-    lv_obj_align(btn_set_back, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_align(btn_set_back, LV_ALIGN_BOTTOM_MID, 0, -24);
 
     // =========================================================================
     // 2.5 VIEW_PHOTO_MOTION (Mode 2x2 + Description + Back)
@@ -599,12 +622,20 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
     lv_obj_set_style_text_font(_lbl_empty_msg, &orb_font_jp_12, 0);
 
     orb_ui::makeCapsuleBtn(
-        empty_col, 240, 48, orb_ui::COL_ACCENT, orb_ui::COL_ACCENT_PRESSED,
+        empty_col, 256, 48, orb_ui::COL_ACCENT, orb_ui::COL_ACCENT_PRESSED,
         ORB_ICON_IMAGE_PLUS, "Add Photos", &orb_font_jp_16, orb_ui::COL_TEXT_PRIMARY,
         [](lv_event_t *e) {
             auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
             if (self) self->startTransferMode();
         }, this, &_lbl_empty_add);
+
+    orb_ui::makeCapsuleBtn(
+        empty_col, 256, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_CLOUD_DOWN, "Google Photos", &orb_font_jp_16, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->startGoogleSync();
+        }, this, &_lbl_empty_sync);
 
     lv_obj_t *btn_empty_home = orb_ui::makeCircleIconBtn(
         _view_empty, 46, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
@@ -728,19 +759,99 @@ bool PhotoUi::begin(lv_obj_t *screen, ExitCallback on_exit, void *exit_ctx)
         }, this);
     lv_obj_align(btn_tx_back, LV_ALIGN_BOTTOM_MID, 0, -34);
 
+    // =========================================================================
+    // 6. VIEW_GOOGLE_SYNC (Shared Album Batch Sync Progress)
+    // =========================================================================
+    _view_gsync = createFullscreenRoot(_screen, orb_ui::COL_BG, LV_OPA_COVER);
+
+    lv_obj_t *sync_hdr = lv_obj_create(_view_gsync);
+    lv_obj_set_size(sync_hdr, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(sync_hdr, LV_ALIGN_TOP_MID, 0, 82);
+    orb_ui::styleFlatContainer(sync_hdr, orb_ui::COL_BG, LV_OPA_TRANSP, 0, 0);
+    lv_obj_set_style_pad_column(sync_hdr, 8, 0);
+    lv_obj_set_flex_flow(sync_hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(sync_hdr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *ic_sync = lv_label_create(sync_hdr);
+    lv_label_set_text(ic_sync, ORB_ICON_CLOUD_DOWN);
+    lv_obj_set_style_text_font(ic_sync, &orb_font_icons_22, 0);
+    lv_obj_set_style_text_color(ic_sync, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+
+    _lbl_sync_hdr = lv_label_create(sync_hdr);
+    lv_label_set_text(_lbl_sync_hdr, orb_sys::tr("Google フォト同期", "Google Photos"));
+    lv_obj_set_style_text_font(_lbl_sync_hdr, &orb_font_jp_16, 0);
+    lv_obj_set_style_text_color(_lbl_sync_hdr, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+
+    lv_obj_t *sync_card = lv_obj_create(_view_gsync);
+    lv_obj_set_size(sync_card, 304, LV_SIZE_CONTENT);
+    lv_obj_align(sync_card, LV_ALIGN_CENTER, 0, -4);
+    orb_ui::styleFlatContainer(sync_card, orb_ui::COL_SURFACE, LV_OPA_COVER, 22, 18);
+    lv_obj_set_style_pad_row(sync_card, 12, 0);
+    lv_obj_set_flex_flow(sync_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(sync_card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    _lbl_sync_status = lv_label_create(sync_card);
+    lv_obj_set_width(_lbl_sync_status, 268);
+    lv_obj_set_style_text_align(_lbl_sync_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(_lbl_sync_status, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(_lbl_sync_status, &orb_font_jp_16, 0);
+    lv_obj_set_style_text_color(_lbl_sync_status, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+    lv_label_set_text(_lbl_sync_status, "");
+
+    _bar_sync = lv_bar_create(sync_card);
+    lv_obj_set_size(_bar_sync, 268, 8);
+    lv_bar_set_range(_bar_sync, 0, 100);
+    lv_bar_set_value(_bar_sync, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(_bar_sync, lv_color_hex(orb_ui::COL_SURFACE_ALT), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(_bar_sync, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(_bar_sync, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(_bar_sync, lv_color_hex(orb_ui::COL_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(_bar_sync, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(_bar_sync, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+
+    _lbl_sync_detail = lv_label_create(sync_card);
+    lv_obj_set_width(_lbl_sync_detail, 268);
+    lv_obj_set_style_text_align(_lbl_sync_detail, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(_lbl_sync_detail, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(_lbl_sync_detail, &orb_font_jp_12, 0);
+    lv_obj_set_style_text_color(_lbl_sync_detail, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+    lv_label_set_text(_lbl_sync_detail, "");
+
+    lv_obj_t *btn_sync_act = orb_ui::makeCircleIconBtn(
+        _view_gsync, 48, orb_ui::COL_SURFACE_ALT, orb_ui::COL_SURFACE_PRESSED,
+        ORB_ICON_X, orb_ui::COL_TEXT_PRIMARY,
+        [](lv_event_t *e) {
+            auto *self = static_cast<PhotoUi *>(lv_event_get_user_data(e));
+            if (self) self->stopGoogleSync(true);
+        }, this, &_lbl_sync_btn_icon);
+    lv_obj_align(btn_sync_act, LV_ALIGN_BOTTOM_MID, 0, -34);
+
     _hint_shown = false;
     updateLocalizedLabels();
     updateSlideshowControls();
     updateSettingsIntervalButtons();
     updateMotionControls();
     reloadPhotosAndDisplay(_prefs.last_id);
+    orb_sys::registerPreSleepCallback([](void *ctx) {
+        auto *self = static_cast<PhotoUi *>(ctx);
+        if (!self) return;
+        if (self->_view == ViewId::TRANSFER) {
+            self->stopTransferMode();
+        }
+        if (self->_view == ViewId::GOOGLE_SYNC) {
+            self->stopGoogleSync(true);
+        }
+    }, this);
     return true;
 }
 
 void PhotoUi::destroy(void)
 {
+    orb_sys::registerPreSleepCallback(nullptr, nullptr);
+    orb_sys::setImuSuspended(true);
     _screen = nullptr;
     stopTransferMode();
+    stopGoogleSync(false);
 
     if (_slideshow_timer) {
         lv_timer_del(_slideshow_timer);
@@ -753,6 +864,10 @@ void PhotoUi::destroy(void)
     if (_transfer_timer) {
         lv_timer_del(_transfer_timer);
         _transfer_timer = nullptr;
+    }
+    if (_sync_timer) {
+        lv_timer_del(_sync_timer);
+        _sync_timer = nullptr;
     }
     if (_hint_timer) {
         lv_timer_del(_hint_timer);
@@ -769,6 +884,7 @@ void PhotoUi::destroy(void)
     _view_empty = nullptr;
     _lbl_empty_msg = nullptr;
     _lbl_empty_add = nullptr;
+    _lbl_empty_sync = nullptr;
     _view_photo = nullptr;
     _img_obj = nullptr;
     _corrupt_box = nullptr;
@@ -795,6 +911,7 @@ void PhotoUi::destroy(void)
     }
     _lbl_btn_motion = nullptr;
     _lbl_btn_add = nullptr;
+    _lbl_btn_gsync = nullptr;
     _lbl_btn_del = nullptr;
     _lbl_btn_del_all = nullptr;
     _view_motion = nullptr;
@@ -819,6 +936,13 @@ void PhotoUi::destroy(void)
     _lbl_tx_status = nullptr;
     _lbl_tx_storage = nullptr;
     _tx_qr_ssid.clear();
+    _view_gsync = nullptr;
+    _lbl_sync_hdr = nullptr;
+    _lbl_sync_status = nullptr;
+    _bar_sync = nullptr;
+    _lbl_sync_detail = nullptr;
+    _lbl_sync_btn_icon = nullptr;
+    _sync_done_tick = 0;
     _slide_elapsed_ms = 0;
     _slide_start_tick = 0;
     _slide_completing = false;
@@ -830,6 +954,9 @@ void PhotoUi::onPause(void)
     _paused = true;
     if (_view == ViewId::TRANSFER) {
         stopTransferMode();
+    }
+    if (_view == ViewId::GOOGLE_SYNC) {
+        stopGoogleSync(false);
     }
     showOverlay(false);
     syncSlideshowTimer();
@@ -860,6 +987,10 @@ bool PhotoUi::handleBack(void)
     }
     if (_view == ViewId::TRANSFER) {
         stopTransferMode();
+        return true;
+    }
+    if (_view == ViewId::GOOGLE_SYNC) {
+        stopGoogleSync(true);
         return true;
     }
     if (_view == ViewId::PHOTO && _photo_overlay && !lv_obj_has_flag(_photo_overlay, LV_OBJ_FLAG_HIDDEN)) {
@@ -898,6 +1029,7 @@ void PhotoUi::showView(ViewId view)
     setHidden(_view_confirm_del, view != ViewId::CONFIRM_DELETE);
     setHidden(_view_confirm_del_all, view != ViewId::CONFIRM_DELETE_ALL);
     setHidden(_view_transfer, view != ViewId::TRANSFER);
+    setHidden(_view_gsync, view != ViewId::GOOGLE_SYNC);
 
     updateLocalizedLabels();
 
@@ -938,6 +1070,8 @@ void PhotoUi::showView(ViewId view)
         lv_obj_move_foreground(_view_empty);
     } else if (view == ViewId::TRANSFER) {
         lv_obj_move_foreground(_view_transfer);
+    } else if (view == ViewId::GOOGLE_SYNC) {
+        lv_obj_move_foreground(_view_gsync);
     }
 
     lv_obj_invalidate(_screen);
@@ -1242,6 +1376,10 @@ void PhotoUi::stopTransferMode(void)
         lv_timer_del(_transfer_timer);
         _transfer_timer = nullptr;
     }
+    if (_sync_timer) {
+        lv_timer_del(_sync_timer);
+        _sync_timer = nullptr;
+    }
     if (_server.isRunning()) {
         _server.stop();
     }
@@ -1491,6 +1629,7 @@ void PhotoUi::onServerStopRequested(void *user_data)
 void PhotoUi::syncImuTimer(void)
 {
     const bool need_imu = (!_paused && _view == ViewId::PHOTO && !_photos.empty());
+    orb_sys::setImuSuspended(!need_imu || _prefs.motion_mode == MotionMode::OFF);
     if (!need_imu) {
         if (_imu_timer) {
             lv_timer_del(_imu_timer);
@@ -1577,6 +1716,7 @@ void PhotoUi::updateLocalizedLabels(void)
 {
     if (_lbl_int_hdr) lv_label_set_text(_lbl_int_hdr, orb_sys::tr("切替間隔", "Interval"));
     if (_lbl_btn_add) lv_label_set_text(_lbl_btn_add, orb_sys::tr("写真を追加", "Add Photos"));
+    if (_lbl_btn_gsync) lv_label_set_text(_lbl_btn_gsync, orb_sys::tr("Google フォト同期", "Google Photos"));
     if (_lbl_btn_del) lv_label_set_text(_lbl_btn_del, orb_sys::tr("この写真を削除", "Delete Photo"));
     if (_lbl_btn_del_all) lv_label_set_text(_lbl_btn_del_all, orb_sys::tr("すべて削除", "Delete All"));
     if (_lbl_mot_hdr) lv_label_set_text(_lbl_mot_hdr, orb_sys::tr("モーション", "Motion Mode"));
@@ -1585,11 +1725,177 @@ void PhotoUi::updateLocalizedLabels(void)
     if (_lbl_del_all_sub) lv_label_set_text(_lbl_del_all_sub, orb_sys::tr("元に戻せません", "Cannot be undone"));
     if (_lbl_empty_msg) lv_label_set_text(_lbl_empty_msg, orb_sys::tr("写真がありません", "No Photos"));
     if (_lbl_empty_add) lv_label_set_text(_lbl_empty_add, orb_sys::tr("写真を追加", "Add Photos"));
+    if (_lbl_empty_sync) lv_label_set_text(_lbl_empty_sync, orb_sys::tr("Google フォト同期", "Google Photos"));
+    if (_lbl_sync_hdr) lv_label_set_text(_lbl_sync_hdr, orb_sys::tr("Google フォト同期", "Google Photos"));
     if (_lbl_tx_code_hdr) lv_label_set_text(_lbl_tx_code_hdr, orb_sys::tr("認証コード", "Code"));
     if (_lbl_btn_motion) {
         lv_label_set_text_fmt(_lbl_btn_motion, "%s: %s",
                               orb_sys::tr("モーション", "Motion"),
                               motionModeName(_prefs.motion_mode));
+    }
+}
+
+void PhotoUi::startGoogleSync(void)
+{
+    if (_view == ViewId::GOOGLE_SYNC) {
+        return;
+    }
+    _sync_done_tick = 0;
+    showView(ViewId::GOOGLE_SYNC);
+    if (_bar_sync) {
+        lv_bar_set_value(_bar_sync, 5, LV_ANIM_OFF);
+    }
+    if (_lbl_sync_btn_icon) {
+        lv_label_set_text(_lbl_sync_btn_icon, ORB_ICON_X);
+    }
+    _gphoto_sync.start();
+    if (!_sync_timer) {
+        _sync_timer = lv_timer_create(onSyncTickTimer, 200, this);
+    }
+    refreshGoogleSyncUi();
+}
+
+void PhotoUi::stopGoogleSync(bool return_to_photos)
+{
+    if (_sync_timer) {
+        lv_timer_del(_sync_timer);
+        _sync_timer = nullptr;
+    }
+    const SyncProgress last_prog = _gphoto_sync.getProgress();
+    if (_gphoto_sync.isRunning()) {
+        _gphoto_sync.requestCancel();
+        _gphoto_sync.waitStopped(3000);
+    }
+    _sync_done_tick = 0;
+    if (return_to_photos && _screen) {
+        if (!last_prog.last_saved_id.empty()) {
+            reloadPhotosAndDisplay(last_prog.last_saved_id);
+        } else {
+            reloadPhotosAndDisplay(_prefs.last_id);
+        }
+    }
+}
+
+void PhotoUi::onSyncTickTimer(lv_timer_t *t)
+{
+    auto *self = static_cast<PhotoUi *>(lv_timer_get_user_data(t));
+    if (self) {
+        self->refreshGoogleSyncUi();
+    }
+}
+
+void PhotoUi::refreshGoogleSyncUi(void)
+{
+    if (_view != ViewId::GOOGLE_SYNC || !_screen) {
+        return;
+    }
+    const SyncProgress p = _gphoto_sync.getProgress();
+
+    if (p.state == SyncState::CONNECTING_WIFI) {
+        if (_lbl_sync_status) {
+            lv_label_set_text(_lbl_sync_status, orb_sys::tr("Wi-Fi 接続中...", "Connecting Wi-Fi..."));
+            lv_obj_set_style_text_color(_lbl_sync_status, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+        }
+        if (_lbl_sync_detail) {
+            lv_label_set_text(_lbl_sync_detail, orb_sys::tr("しばらくお待ちください", "Please wait"));
+            lv_obj_set_style_text_color(_lbl_sync_detail, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+        }
+        if (_bar_sync) lv_bar_set_value(_bar_sync, 12, LV_ANIM_OFF);
+        if (_lbl_sync_btn_icon) lv_label_set_text(_lbl_sync_btn_icon, ORB_ICON_X);
+    } else if (p.state == SyncState::FETCHING_ALBUM) {
+        if (_lbl_sync_status) {
+            lv_label_set_text(_lbl_sync_status, orb_sys::tr("アルバム解析中...", "Reading album..."));
+            lv_obj_set_style_text_color(_lbl_sync_status, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+        }
+        if (_lbl_sync_detail) {
+            lv_label_set_text(_lbl_sync_detail, orb_sys::tr("画像一覧を取得中", "Fetching photo list"));
+            lv_obj_set_style_text_color(_lbl_sync_detail, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+        }
+        if (_bar_sync) lv_bar_set_value(_bar_sync, 25, LV_ANIM_OFF);
+        if (_lbl_sync_btn_icon) lv_label_set_text(_lbl_sync_btn_icon, ORB_ICON_X);
+    } else if (p.state == SyncState::DOWNLOADING) {
+        if (_lbl_sync_status) {
+            lv_label_set_text_fmt(_lbl_sync_status, "%s %u / %u...",
+                                  orb_sys::tr("同期中", "Syncing"),
+                                  static_cast<unsigned>(p.current),
+                                  static_cast<unsigned>(p.total));
+            lv_obj_set_style_text_color(_lbl_sync_status, lv_color_hex(orb_ui::COL_TEXT_PRIMARY), 0);
+        }
+        if (_lbl_sync_detail) {
+            lv_label_set_text_fmt(_lbl_sync_detail, "+%u  |  %s %u",
+                                  static_cast<unsigned>(p.added),
+                                  orb_sys::tr("済", "Skip"),
+                                  static_cast<unsigned>(p.skipped));
+            lv_obj_set_style_text_color(_lbl_sync_detail, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+        }
+        if (_bar_sync && p.total > 0) {
+            int pct = 25 + static_cast<int>((p.current * 75U) / p.total);
+            if (pct > 100) pct = 100;
+            lv_bar_set_value(_bar_sync, pct, LV_ANIM_OFF);
+        }
+        if (_lbl_sync_btn_icon) lv_label_set_text(_lbl_sync_btn_icon, ORB_ICON_X);
+    } else if (p.state == SyncState::DONE) {
+        if (_lbl_sync_status) {
+            if (p.added > 0) {
+                lv_label_set_text_fmt(_lbl_sync_status, "%s (+%u)",
+                                      orb_sys::tr("同期完了", "Sync Done"),
+                                      static_cast<unsigned>(p.added));
+            } else {
+                lv_label_set_text(_lbl_sync_status, orb_sys::tr("最新です", "Up to date"));
+            }
+            lv_obj_set_style_text_color(_lbl_sync_status, lv_color_hex(orb_ui::COL_ACCENT_TEXT), 0);
+        }
+        if (_lbl_sync_detail) {
+            lv_label_set_text_fmt(_lbl_sync_detail, "%s %u | %s %u",
+                                  orb_sys::tr("新規", "New"), static_cast<unsigned>(p.added),
+                                  orb_sys::tr("済", "Skip"), static_cast<unsigned>(p.skipped));
+            lv_obj_set_style_text_color(_lbl_sync_detail, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+        }
+        if (_bar_sync) lv_bar_set_value(_bar_sync, 100, LV_ANIM_OFF);
+        if (_lbl_sync_btn_icon) lv_label_set_text(_lbl_sync_btn_icon, ORB_ICON_ARROW_LEFT);
+
+        if (_sync_done_tick == 0) {
+            _sync_done_tick = lv_tick_get();
+        } else if (lv_tick_elaps(_sync_done_tick) >= 1200) {
+            stopGoogleSync(true);
+            return;
+        }
+    } else if (p.state == SyncState::ERROR) {
+        if (_bar_sync) lv_bar_set_value(_bar_sync, 0, LV_ANIM_OFF);
+        if (_lbl_sync_btn_icon) lv_label_set_text(_lbl_sync_btn_icon, ORB_ICON_ARROW_LEFT);
+        if (_lbl_sync_status) {
+            lv_obj_set_style_text_color(_lbl_sync_status, lv_color_hex(orb_ui::COL_DANGER_TEXT), 0);
+            if (p.error_code == "no_wifi") {
+                lv_label_set_text(_lbl_sync_status, orb_sys::tr("Wi-Fi 未設定", "Wi-Fi Not Set"));
+            } else if (p.error_code == "no_url") {
+                lv_label_set_text(_lbl_sync_status, orb_sys::tr("URL 未登録", "No Album URL"));
+            } else if (p.error_code == "wifi_fail") {
+                lv_label_set_text(_lbl_sync_status, orb_sys::tr("Wi-Fi 接続失敗", "Wi-Fi Failed"));
+            } else if (p.error_code == "no_photos") {
+                lv_label_set_text(_lbl_sync_status, orb_sys::tr("画像が見つかりません", "No Photos Found"));
+            } else {
+                lv_label_set_text(_lbl_sync_status, orb_sys::tr("同期失敗", "Sync Failed"));
+            }
+        }
+        if (_lbl_sync_detail) {
+            lv_obj_set_style_text_color(_lbl_sync_detail, lv_color_hex(orb_ui::COL_TEXT_META), 0);
+            if (p.error_code == "no_wifi") {
+                lv_label_set_text(_lbl_sync_detail, orb_sys::tr("設定 > Wi-Fi で接続先を登録", "Configure Wi-Fi in Setting"));
+            } else if (p.error_code == "no_url") {
+                lv_label_set_text(_lbl_sync_detail, orb_sys::tr("写真追加のWeb画面でURL登録", "Set URL in Add Photos web UI"));
+            } else if (!p.detail.empty()) {
+                lv_label_set_text(_lbl_sync_detail, p.detail.c_str());
+            } else {
+                lv_label_set_text(_lbl_sync_detail, orb_sys::tr("通信環境を確認してください", "Check network & album link"));
+            }
+        }
+        if (_sync_timer) {
+            lv_timer_del(_sync_timer);
+            _sync_timer = nullptr;
+        }
+    } else if (p.state == SyncState::CANCELLED) {
+        stopGoogleSync(true);
+        return;
     }
 }
 

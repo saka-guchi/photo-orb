@@ -368,6 +368,8 @@ Open AP による手軽な接続性を維持しつつ、第三者からの誤操
 | `POST` | `/api/photos` | **必須** | `PORB` 単一バイナリフレームで写真＋メタデータを登録 |
 | `PUT` | `/api/photos/{id}/meta` | **必須** | 既存写真の Exif / メモ JSON を更新 |
 | `DELETE` | `/api/photos/{id}` | **必須** | `.jpg` と `.json` を削除 |
+| `GET` | `/api/album-url` | **必須** | 保存済み Google フォト共有アルバム URL を取得 |
+| `POST` | `/api/album-url` | **必須** | Google フォト共有アルバム URL を検証し NVS へ保存（空文字でクリア） |
 | `POST` | `/api/transfer/stop` | **必須** | 200 返却後、非同期で転送モードを停止 |
 
 ### 5.2 各エンドポイント詳細
@@ -486,6 +488,28 @@ Open AP による手軽な接続性を維持しつつ、第三者からの誤操
 #### `POST /api/transfer/stop`
 - **Headers**: `X-Auth-Token: <token>`
 - **Response `200 OK`**: `{"stopping": true}`（レスポンス送信完了後 100ms〜200ms 遅延して 3.4 節の停止シーケンスを実行）。
+
+#### `GET /api/album-url` / `POST /api/album-url`
+- **Headers**: `X-Auth-Token: <token>`
+- **`GET` Response `200 OK`**: `{"url": "https://photos.app.goo.gl/...", "has_default": false}`
+- **`POST` Request**: `{"url": "https://photos.app.goo.gl/..."}`（空文字 `""` 指定でクリア。空以外の場合は `https://photos.app.goo.gl/` または `https://photos.google.com/share/` 開始・ASCII 256 文字以内を検証）
+- **`POST` Response `200 OK`**: `{"url": "<saved_url>", "saved": true}`（NVS `sys_cfg/gphoto_url` へ永続保存）
+
+---
+
+## 5.3 Google フォト共有アルバム同期仕様
+
+1. **URL 登録導線**:
+   - Web アップローダー画面（`http://192.168.4.1/`）の「Google フォト共有アルバム同期」カードから共有リンクを貼り付けて `POST /api/album-url` で NVS へ保存する（ビルド時 `CONFIG_ORB_DEFAULT_GPHOTO_URL` のデフォルト設定にも対応）。
+2. **同期実行と進捗 UI**:
+   - 実機 `Photo` アプリの設定メニュー（および 0 枚画面）の「Google フォト同期（`cloud-download` アイコン）」ボタンから起動。
+   - Wi-Fi STA 未設定時・アルバム URL 未登録時は、設定手順を分かりやすく案内する。
+   - 同期中は専用フルスクリーン進捗ビュー（`VIEW_GOOGLE_SYNC`）で `Wi-Fi 接続中...` → `アルバム解析中...` → `同期中 3 / 12...` → `同期完了 (+N)` を表示し、完了後に自動で閲覧画面へ復帰する。
+3. **ストリームパース・取得・重複排除・ローテーション**:
+   - `esp_http_client` + `esp_crt_bundle_attach` でリダイレクト先を含めて HTML をチャンク受信しつつ、`https://lh3.googleusercontent.com/...` 画像 URL をスライディングウィンドウで抽出する。
+   - 各画像 URL 末尾を `=w520-h520-c` に書き換えて `520×520` 中央正方形クロップ JPEG（視差マージン付き）を直接ダウンロードする。
+   - さらに各画像 URL 末尾 `=d` へ `Range: bytes=0-65535` リクエストを送り、先頭 64 KB からオリジナル Exif（カメラ・レンズ・焦点距離・F値・シャッター速度・ISO・撮影日時）を抽出してサイドカー JSON に保存する（既存同期済みで Exif が空の写真も次回同期時に自動補完）。
+   - 正規化 URL の 64-bit FNV-1a ハッシュ（サイドカー JSON の `source_hash`）で重複判定し、未取得画像のみを `/littlefs/photos/` へ原子的保存する。枚数上限（500 枚）または容量上限到達時は最古写真から自動ローテーションを行う。
 
 ---
 

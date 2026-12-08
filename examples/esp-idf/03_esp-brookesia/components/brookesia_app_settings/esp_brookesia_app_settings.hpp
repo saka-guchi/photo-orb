@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <string>
+#include <vector>
 #include "orb_sys.hpp"
 #include "systems/phone/esp_brookesia_phone_app.hpp"
 
@@ -27,6 +30,7 @@ private:
         MODAL_LANGUAGE,
         MODAL_BATTERY,
         MODAL_WIFI,
+        MODAL_WIFI_PASS,
         MODAL_STORAGE,
     };
 
@@ -35,6 +39,13 @@ private:
     void openClockModal(void);
     void openSleepModal(void);
     void openLanguageModal(void);
+    void openWifiModal(void);
+    void openWifiPassModal(const std::string &ssid);
+
+    void startWifiScan(void);
+    void startWifiConnect(const std::string &ssid, const std::string &pass);
+    void populateWifiScanList(void);
+    void updateWifiModalUi(void);
 
     void updateDynamicLabels(void);
     void updateLanguageLabels(void);
@@ -44,11 +55,14 @@ private:
     void adjustSystemClock(int32_t delta_sec);
 
     static void onRefreshTimer(lv_timer_t *t);
+    static void wifiScanTask(void *arg);
+    static void wifiConnectTask(void *arg);
 
     static SettingsApp *_instance;
 
     ViewId _view = ViewId::LIST;
     lv_timer_t *_refresh_timer = nullptr;
+    std::atomic<uint32_t> _session_gen{0};
 
     // Draft edit states (committed only on check)
     int _draft_bright = 100;
@@ -56,6 +70,10 @@ private:
     int32_t _draft_clock_delta_sec = 0;
     uint16_t _draft_sleep_sec = 180;
     orb_sys::Language _draft_lang = orb_sys::Language::JA;
+    std::string _draft_wifi_ssid;
+    bool _wifi_busy = false;
+    std::string _wifi_op_msg;
+    std::vector<orb_sys::WifiApEntry> _wifi_scan_results;
 
     // Independent root view containers
     lv_obj_t *_view_list = nullptr;
@@ -65,6 +83,7 @@ private:
     lv_obj_t *_view_modal_lang = nullptr;
     lv_obj_t *_view_modal_batt = nullptr;
     lv_obj_t *_view_modal_wifi = nullptr;
+    lv_obj_t *_view_modal_wifi_pass = nullptr;
     lv_obj_t *_view_modal_storage = nullptr;
 
     // List tile dynamic labels
@@ -98,6 +117,16 @@ private:
     lv_obj_t *_lbl_modal_batt_hero = nullptr;
     lv_obj_t *_lbl_modal_batt_spec = nullptr;
     lv_obj_t *_lbl_modal_wifi_title = nullptr;
+    lv_obj_t *_lbl_modal_wifi_sub = nullptr;
+    lv_obj_t *_btn_wifi_scan = nullptr;
+    lv_obj_t *_lbl_wifi_scan = nullptr;
+    lv_obj_t *_btn_wifi_forget = nullptr;
+    lv_obj_t *_lbl_wifi_forget = nullptr;
+    lv_obj_t *_wifi_list_box = nullptr;
+    lv_obj_t *_lbl_wifi_pass_ssid = nullptr;
+    lv_obj_t *_ta_wifi_pass = nullptr;
+    lv_obj_t *_kb_wifi_pass = nullptr;
+    lv_obj_t *_lbl_kb_mode = nullptr;
     lv_obj_t *_lbl_modal_storage_spec = nullptr;
 };
 
