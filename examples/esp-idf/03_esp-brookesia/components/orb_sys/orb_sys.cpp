@@ -128,7 +128,9 @@ bool s_clock_24h = true;
 Language s_lang = Language::JA;
 bool s_manual_sleep = false;
 bool s_auto_sleeping = false;
-bool s_sleep_task_active = false;
+volatile bool s_sleep_task_active = false;
+volatile bool s_batt_mon_paused = false;
+volatile bool s_batt_mon_in_i2c = false;
 bool s_power_save_inhibit = false;
 lv_obj_t *s_wake_shield = nullptr;
 lv_obj_t *s_manual_sleep_shield = nullptr;
@@ -269,7 +271,13 @@ void lightSleepWorkerTask(void *arg)
 {
     (void)arg;
 
-    // 1. Acquire LVGL lock: stop active Wi-Fi UI/services, paint pure black, turn brightness 0, disable touch
+    // 0. Pause background AXP2101 I2C0 polling before touching LVGL/I2C/Light Sleep
+    s_batt_mon_paused = true;
+    for (int i = 0; i < 50 && s_batt_mon_in_i2c; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    // 1. Acquire LVGL lock: stop active Wi-Fi UI/services, show pure-black shield, disable touch
     PreSleepCallback cb = nullptr;
     void *ctx = nullptr;
     if (bsp_display_lock(2000) == ESP_OK) {
@@ -298,19 +306,45 @@ void lightSleepWorkerTask(void *arg)
         if (indev) {
             lv_indev_enable(indev, false);
         }
+        // Suppress onPowerSaveTimer from issuing concurrent SPI brightness commands
+        s_applied_brightness = 0;
         bsp_display_unlock();
     }
 
-    // Let LVGL's own 40 KB task render the pure-black shield before turning brightness off & pausing
-    vTaskDelay(pdMS_TO_TICKS(50));
-    s_applied_brightness = 0;
-    bsp_display_brightness_set(0);
+    // Let LVGL's own 40 KB task render the pure-black shield before pausing
+    vTaskDelay(pdMS_TO_TICKS(60));
 
-    // 2. Officially pause esp_lv_adapter (drains QSPI DMA flushes and stops LVGL 1ms tick timer)
-    esp_err_t pause_ret = esp_lv_adapter_pause(1500);
+    // 2. Officially pause esp_lv_adapter FIRST so ZERO QSPI DMA is in flight before direct CO5300 cmds
+    esp_err_t pause_ret = esp_lv_adapter_pause(2000);
     ESP_LOGI(TAG, "esp_lv_adapter_pause: %s", esp_err_to_name(pause_ret));
+    if (pause_ret != ESP_OK) {
+        // Abort sleep cleanly rather than racing with an unpaused LVGL worker
+        if (bsp_display_lock(2000) == ESP_OK) {
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            s_manual_sleep = false;
+            const int br = s_low_batt_dim ? std::min(s_brightness, 25) : s_brightness;
+            xSemaphoreGive(s_mutex);
+            if (s_manual_sleep_shield) {
+                lv_obj_add_flag(s_manual_sleep_shield, LV_OBJ_FLAG_HIDDEN);
+            }
+            lv_indev_t *indev = s_touch_indev ? s_touch_indev : bsp_display_get_input_dev();
+            if (indev) {
+                lv_indev_enable(indev, true);
+            }
+            s_applied_brightness = br;
+            bsp_display_brightness_set(br);
+            bsp_display_unlock();
+        }
+        s_batt_mon_paused = false;
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        s_sleep_task_active = false;
+        xSemaphoreGive(s_mutex);
+        vTaskDelete(nullptr);
+        return;
+    }
 
-    // 2.5 Put CO5300 AMOLED panel into hardware DISPOFF (0x28) + SLPIN (0x10)
+    // 2.5 Now that LVGL worker is parked (zero SPI contention), set brightness 0 and put CO5300 into DISPOFF + SLPIN
+    bsp_display_brightness_set(0);
     if (s_lcd_io) {
         sendCo5300Cmd(0x28); // DISPOFF
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -318,19 +352,27 @@ void lightSleepWorkerTask(void *arg)
         vTaskDelay(pdMS_TO_TICKS(120));
     }
 
-    // 3. Stop Wi-Fi STA and power down QMI8658 IMU
+    // 3. Stop Wi-Fi STA and power down QMI8658 IMU, then drain shared I2C0 bus
     wifiStaDisconnect();
     setPowerSaveInhibit(false);
     setImuSuspended(true);
     vTaskDelay(pdMS_TO_TICKS(40));
+    if (s_i2c_mutex) {
+        xSemaphoreTake(s_i2c_mutex, portMAX_DELAY);
+        xSemaphoreGive(s_i2c_mutex);
+    }
 
     // 4. Wait for BOOT button release before arming low-level GPIO wakeup
     waitBootButtonReleased();
 
-    // Hold LCD/Touch reset & QSPI CS pins HIGH during Light Sleep
+    // Hold LCD/Touch reset, QSPI CS, I2C0 SDA/SCL, and Touch INT pins across Light Sleep
+    // so CONFIG_PM_SLP_DISABLE_GPIO does not isolate/glitch powered peripherals.
     gpio_hold_en(BSP_LCD_RST);
     gpio_hold_en(BSP_LCD_TOUCH_RST);
     gpio_hold_en(BSP_LCD_CS);
+    gpio_hold_en(BSP_I2C_SCL);
+    gpio_hold_en(BSP_I2C_SDA);
+    gpio_hold_en(BSP_LCD_TOUCH_INT);
     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
 
     ESP_LOGI(TAG, "Entering ESP32-S3 hardware Light Sleep (wake via BOOT GPIO 0)...");
@@ -340,6 +382,9 @@ void lightSleepWorkerTask(void *arg)
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
     gpio_wakeup_disable(GPIO_NUM_0);
 
+    gpio_hold_dis(BSP_LCD_TOUCH_INT);
+    gpio_hold_dis(BSP_I2C_SDA);
+    gpio_hold_dis(BSP_I2C_SCL);
     gpio_hold_dis(BSP_LCD_CS);
     gpio_hold_dis(BSP_LCD_TOUCH_RST);
     gpio_hold_dis(BSP_LCD_RST);
@@ -357,15 +402,13 @@ void lightSleepWorkerTask(void *arg)
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 
-    // 6. Resume esp_lv_adapter and IMU
-    if (pause_ret == ESP_OK) {
-        esp_lv_adapter_resume();
-    }
-    setImuSuspended(false);
+    // 6. Resume esp_lv_adapter
+    esp_lv_adapter_resume();
+    vTaskDelay(pdMS_TO_TICKS(20));
 
     // 7. Invalidate active screen while brightness is still 0%, let LVGL's 40 KB task redraw it, then restore brightness
     int restore_br = 80;
-    if (bsp_display_lock(2000) == ESP_OK) {
+    if (bsp_display_lock(-1) == ESP_OK) {
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         s_manual_sleep = false;
         s_auto_sleeping = false;
@@ -392,12 +435,16 @@ void lightSleepWorkerTask(void *arg)
     }
 
     // Wait for LVGL task (40 KB stack) to finish flushing the restored frame while brightness is 0%
-    vTaskDelay(pdMS_TO_TICKS(80));
-    if (bsp_display_lock(1000) == ESP_OK) {
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (bsp_display_lock(-1) == ESP_OK) {
         s_applied_brightness = restore_br;
         bsp_display_brightness_set(restore_br);
         bsp_display_unlock();
     }
+
+    // 8. Resume background I2C0 tasks (IMU + AXP2101) only after display & touch are back up
+    setImuSuspended(false);
+    s_batt_mon_paused = false;
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_sleep_task_active = false;
@@ -447,6 +494,9 @@ void wakeFromAutoSleep(void)
 void onBootButtonTimer(lv_timer_t *t)
 {
     (void)t;
+    if (s_sleep_task_active) {
+        return;
+    }
     const bool pressed = (gpio_get_level(GPIO_NUM_0) == 0);
     if (pressed) {
         s_boot_high_ticks = 0;
@@ -584,13 +634,21 @@ void batteryMonitorTask(void *arg)
     initAxp2101Monitor();
 
     while (true) {
-        BatteryInfo polled = pollAxp2101Battery();
-        ensureMutex();
-        xSemaphoreTake(s_mutex, portMAX_DELAY);
-        s_battery = polled;
-        xSemaphoreGive(s_mutex);
+        if (!s_batt_mon_paused) {
+            s_batt_mon_in_i2c = true;
+            BatteryInfo polled = pollAxp2101Battery();
+            s_batt_mon_in_i2c = false;
 
-        lv_async_call(asyncApplyStatusBar, nullptr);
+            ensureMutex();
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            s_battery = polled;
+            xSemaphoreGive(s_mutex);
+
+            if (!s_batt_mon_paused && bsp_display_lock(200) == ESP_OK) {
+                lv_async_call(asyncApplyStatusBar, nullptr);
+                bsp_display_unlock();
+            }
+        }
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
 }
