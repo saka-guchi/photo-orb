@@ -85,6 +85,11 @@ bool isDisplaySleeping(void);
 bool isClock24h(void);
 void setClock24h(bool use_24h);
 
+void initWallClockFromNvs(void);
+void saveWallClockToNvs(void);
+void recalibrateRtcBeforeSleep(void);
+void triggerBackgroundTimeSync(bool disconnect_after = true);
+
 Language getLanguage(void);
 void setLanguage(Language lang);
 inline const char *tr(const char *ja, const char *en)

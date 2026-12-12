@@ -11,6 +11,7 @@
 - Settings アプリ UI 仕様書: [docs/apps/settings/UI.md](docs/apps/settings/UI.md)
 - Photo アプリ 機能仕様書: [docs/apps/photo/SPEC.md](docs/apps/photo/SPEC.md)（HTTP API・`PORB`・Web アップローダー）
 - Photo アプリ UI 仕様書: [docs/apps/photo/UI.md](docs/apps/photo/UI.md)（実機 LVGL 画面・状態遷移）
+- Watch アプリ 設計・UI 仕様書: [docs/apps/watch/DESIGN.md](docs/apps/watch/DESIGN.md) / [docs/apps/watch/UI.md](docs/apps/watch/UI.md)（懐中時計・Cal.19'''・3D フリップ）
 - 実機レス検証ハーネス: [tools/uploader-mock/README.md](tools/uploader-mock/README.md)
 
 > UI 設計・改修時はワークスペーススキル `.agents/skills/orb-ui-design/SKILL.md`（Progressive Disclosure）も併用すること。
@@ -37,7 +38,8 @@
   - 新規機能は独立コンポーネントとして `examples/esp-idf/03_esp-brookesia/components/` 配下に隔離し、アプリは `ESP_UTILS_REGISTER_PLUGIN_WITH_CONSTRUCTOR` + `WHOLE_ARCHIVE` により `initAppFromRegistry()` へ自動登録させる:
     - `components/brookesia_app_photo/`: Photo アプリ本体（閲覧・転送・LittleFS・JPEG デコード）
     - `components/brookesia_app_settings/`: 466×466 円形最適化 Setting アプリ（v1 軽量実用セット）
-    - `components/orb_sys/`: 466×466 円形専用 Stylesheet・AXP2101 バッテリー監視・Wi-Fi/時計ステータスバー更新の共通サービス
+    - `components/brookesia_app_watch/`: アンティーク懐中時計アプリ（OMEGA Chronotachymètre / Cal.19''' 表裏 3D フリップ・クロノグラフ）
+    - `components/orb_sys/`: 466×466 円形専用 Stylesheet・AXP2101 バッテリー監視・Wi-Fi/時計/SNTP 時刻同期・ステータスバー更新の共通サービス
   - 依存コンポーネント追加（例: `joltwallet/littlefs`）も `components/brookesia_app_photo/idf_component.yml` 内に閉じる。
   - 既存ファイルの変更は原則として `partitions.csv`・`sdkconfig.defaults`・`main/main.cpp`（円形 Stylesheet 適用とシステムステータス更新開始の最小フックのみ）に留める。
 
@@ -115,3 +117,7 @@
 - **2026-12-08 — ハードウェア Light Sleep・オンデマンド Wi-Fi・DFS・IMU パワーダウン省電力化**:
   - `sdkconfig.defaults` に `CONFIG_PM_ENABLE=y`・`CONFIG_FREERTOS_USE_TICKLESS_IDLE=y` を追加し、`orb_sys` 起動時に `esp_pm_configure(240/80 MHz)` DFS を有効化。起動時 Wi-Fi 常時接続を廃止し、同期/Settings 使用時のみオンデマンド接続＋終了時即切断とした。
   - BOOT ボタン（GPIO 0）押下時は、`isWifiActive()` なら `lv_layer_top()` 上に **Wi-Fi 切断 Caution モーダル（`×` Cancel / `✓` Yes）** を表示。確定時（および通常時）は専用タスク `orb_sleep`（スタック `6144 B`）へ移譲し、`batteryMonitorTask` 停止 → `PreSleepCallback`（Transfer/Sync 停止）→ 純黒シールド表示を LVGL 本体タスク（40 KB スタック）に 60ms で描画委譲 → **`esp_lv_adapter_pause(2000)`**（失敗時は安全にスリープ中断）→ LVGL 停止完了後に初めて輝度 0＋CO5300 `DISPOFF (0x28)` + `SLPIN (0x10)` → `wifiStaDisconnect()` → `setImuSuspended(true)`（QMI8658 `CTRL7=0x00`）→ `s_i2c_mutex` ドレイン → ボタン離上待ち → `gpio_hold_en(BSP_LCD_RST / BSP_LCD_TOUCH_RST / BSP_LCD_CS / BSP_I2C_SCL / BSP_I2C_SDA / BSP_LCD_TOUCH_INT)`＋`ESP_PD_DOMAIN_RTC_PERIPH` 保持 → `gpio_wakeup_enable(GPIO_NUM_0, LOW)`＋`esp_light_sleep_start()` へ移行。復帰時は `gpio_hold_dis()` → CO5300 `SLPOUT (0x11)` + 120ms + 輝度 0 + `DISPON (0x29)` → **`esp_lv_adapter_resume()`** → `bsp_display_lock(-1)` でシールド解除・タッチ再有効化・`lv_obj_invalidate()` → LVGL 本体タスクの描画完了（100ms）を待ってから輝度復帰 → IMU・`batteryMonitorTask` 再開。**重要教訓**: (1) 補助タスク（4 KB）から直接 `lv_refr_now()` を呼ぶとスタックオーバーフローで強制再起動し、CO5300 起動直後の白画面（約 5 秒）→ ランチャー復帰となるため描画は必ず 40 KB スタックの LVGL 本体タスクへ委譲すること。(2) `esp_lv_adapter_pause()` 完了前に `bsp_display_brightness_set(0)` を呼ぶと LVGL の QSPI DMA と衝突し、また `batteryMonitorTask` のロックなし `lv_async_call()` や未保持 I2C0/Touch INT ピンのスリープ時絶縁は復帰後の画面／タッチフリーズを引き起こすため厳禁。自動スリープおよび `MotionMode::OFF` 時も QMI8658 を自動パワーダウン。
+- **2026-12-12 — 懐中時計アプリ (`brookesia_app_watch`)・ランチャー 2×2 化・スリープ時刻ドリフト対策実装**:
+  - **ランチャー 2×2（4 アイコン/ページ）化 (`orb_sys`)**: `buildRoundStylesheet()` を `table.size = 312×312`・`icon.main.size = 136×136`・`image = 88×88 / 80×80` へ調整し、`Photo` / `Settings` / `Watch`（＋空き 1 枠）を 1 ページ目に収容。
+  - **スリープ時刻ドリフト対策 (`orb_sys/time_sync.cpp`, `sdkconfig.defaults`)**: Waveshare 1.75C は外付け PCF85063 RTC 非搭載のため、(1) `CONFIG_RTC_CLK_SRC_INT_8MD256=y`＋スリープ直前 `rtc_clk_cal(RTC_CAL_8MD256, 512)` によるオフライン精度向上、(2) 起動時および Light Sleep 復帰時のバックグラウンド Wi-Fi STA + SNTP（`ntp.nict.jp`, JST-9、同期後自動切断、SoftAP 稼働中は抑止）自動時刻同期、(3) NVS `sys_cfg/wall_ts`（`>= 1700000000` ガード）の保存・復元を実装。なお ESP-IDF 既定の `CONFIG_LWIP_SNTP_MAX_SERVERS = 1` のため `ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.nict.jp")` を使用する。
+  - **アンティーク懐中時計アプリ (`components/brookesia_app_watch/`, `tools/gen_watch_assets.py`)**: Pillow 4× スーパーサンプリングで 466×466 Baseline JPEG（表面 OMEGA Chronotachymètre 5 重タキメーター文字盤 `60 KB`・裏面 Cal.19''' 唐草彫刻真鍮ムーブメント `55 KB`）＋透過 ARGB8888 スプライト 12 種（針 4 本・切りテンプ・ヒゲゼンマイ・テンプ受け・ガンギ車・四番車・中央クロノ車・9 柱コラムホイール・レバー）＋ 112×112 アイコンを生成・同梱（計 `390 KB`）。起動時に PSRAM RGB565（`434 KB × 2`）へデコード、終了時に完全解放。表裏切替は実機検証の結果、中間フリップ演出を廃して即時排他切替（表面で左スワイプ → 裏面、裏面で右スワイプ → 表面）とし、LVGL 9 の円形クリップは `LV_OBJ_FLAG_CLIP_CORNER` ではなく `lv_obj_set_style_clip_corner(obj, true, 0)` を使用する。ESP-IDF v5.5.6 ビルド成功。

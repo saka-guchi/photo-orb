@@ -162,12 +162,12 @@ AMOLED 完全消灯によるベゼル同化と、面コントラスト主体の�
   - `text_font = 16 px`、`text_color = #FFFFFF`
   - **1 クラスタ中央集約**: `area.num = 1`, `size = 100% × 100%`, `layout_column_align = CENTER`, `layout_column_pad = 6`
   - 表示要素: `battery_icon` (`20×20` 白リカラー) + `battery_label` + `wifi_icon` (`20×20` 白リカラー) + `clock`
-- **ランチャー (`AppLauncher`)**:
-  - `table.default_num = 1`、`table.size = 340 × 260 px`
-  - `icon.main.size = 150 × 150 px`、`layout_row_pad = 10`
-  - `icon.image.default_size = 98 × 98 px`、`press_size = 88 × 88 px`
+- **ランチャー (`AppLauncher`)**（2×2＝1 ページ 4 アイコン構成）:
+  - `table.default_num = 1`、`table.size = 312 × 312 px`
+  - `icon.main.size = 136 × 136 px`、`layout_row_pad = 6`
+  - `icon.image.default_size = 88 × 88 px`、`press_size = 80 × 80 px`
   - `icon.label.text_font = 16 px`
-  - `indicator.main_size = 100% × 36 px`、`main_layout_bottom_offset = 24 px`
+  - `indicator.main_size = 100% × 32 px`、`main_layout_bottom_offset = 18 px`
 
 ### 7.2 アプリ種別ごとの `App::Config` 標準テンプレート
 

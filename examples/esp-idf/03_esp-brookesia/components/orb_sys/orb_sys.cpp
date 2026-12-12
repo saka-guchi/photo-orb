@@ -99,16 +99,16 @@ Stylesheet buildRoundStylesheet(void)
     sb.flags.enable_wifi_icon_common_size = 1;
     sb.flags.enable_clock = 1;
 
-    // AppLauncher tuned for circular safe area (Photo, Setting, and future apps)
+    // AppLauncher tuned for circular safe area: 2x2 grid (4 icons per page)
     AppLauncherData &al = sheet.display.app_launcher.data;
     al.table.default_num = 1;
-    al.table.size = StyleSize::RECT(340, 260);
-    al.indicator.main_size = StyleSize::RECT_W_PERCENT(100, 36);
-    al.indicator.main_layout_bottom_offset = 24;
-    al.icon.main.size = StyleSize::SQUARE(150);
-    al.icon.main.layout_row_pad = 10;
-    al.icon.image.default_size = StyleSize::SQUARE(98);
-    al.icon.image.press_size = StyleSize::SQUARE(88);
+    al.table.size = StyleSize::RECT(312, 312);
+    al.indicator.main_size = StyleSize::RECT_W_PERCENT(100, 32);
+    al.indicator.main_layout_bottom_offset = 18;
+    al.icon.main.size = StyleSize::SQUARE(136);
+    al.icon.main.layout_row_pad = 6;
+    al.icon.image.default_size = StyleSize::SQUARE(88);
+    al.icon.image.press_size = StyleSize::SQUARE(80);
     al.icon.label.text_font = StyleFont::SIZE(16);
 
     return sheet;
@@ -375,6 +375,10 @@ void lightSleepWorkerTask(void *arg)
     gpio_hold_en(BSP_LCD_TOUCH_INT);
     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
 
+    // Save wall clock checkpoint and recalibrate slow RTC clock right before Light Sleep
+    saveWallClockToNvs();
+    recalibrateRtcBeforeSleep();
+
     ESP_LOGI(TAG, "Entering ESP32-S3 hardware Light Sleep (wake via BOOT GPIO 0)...");
     gpio_wakeup_enable(GPIO_NUM_0, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
@@ -445,6 +449,9 @@ void lightSleepWorkerTask(void *arg)
     // 8. Resume background I2C0 tasks (IMU + AXP2101) only after display & touch are back up
     setImuSuspended(false);
     s_batt_mon_paused = false;
+
+    // Trigger background SNTP sync on wake to correct any residual sleep drift
+    triggerBackgroundTimeSync(true);
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_sleep_task_active = false;
@@ -871,6 +878,8 @@ void startSystemServices(Phone &phone)
     lv_timer_create(onPowerSaveTimer, 150, nullptr);
     xTaskCreate(batteryMonitorTask, "orb_batt_mon", 3072, nullptr, 2, nullptr);
     startImuService();
+    initWallClockFromNvs();
+    triggerBackgroundTimeSync(true);
 }
 
 void lockSharedI2c(void)

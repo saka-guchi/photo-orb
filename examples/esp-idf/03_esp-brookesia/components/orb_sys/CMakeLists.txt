@@ -4,6 +4,7 @@ idf_component_register(
         "axp2101_monitor.cpp"
         "qmi8658_imu.cpp"
         "wifi_sta.cpp"
+        "time_sync.cpp"
         "assets/orb_font_hero_68.c"
         "assets/orb_font_icons_22.c"
         "assets/orb_font_icons_16.c"
@@ -21,6 +22,7 @@ idf_component_register(
         esp_netif
         esp_event
         esp_pm
+        lwip
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-missing-field-initializers)
