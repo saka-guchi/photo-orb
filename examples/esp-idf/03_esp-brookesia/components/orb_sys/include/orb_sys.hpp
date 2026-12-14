@@ -61,6 +61,7 @@ struct WifiStaInfo {
     char saved_ssid[33];
     char connected_ssid[33];
     char ip_str[20];
+    char gw_str[20];
     int8_t rssi;
 };
 

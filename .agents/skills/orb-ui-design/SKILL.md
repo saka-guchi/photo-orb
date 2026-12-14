@@ -26,6 +26,8 @@ Follow this workflow before designing or editing any on-device UI in this reposi
    - Use a single view transition function (`show_view(view_id)`) where every screen/overlay/modal is an independent root container hidden via `LV_OBJ_FLAG_HIDDEN`. When switching fullscreen modes over an active `lv_image`, use a `466×466` `LV_OPA_COVER` (`#000000`) container, clear image sources (`lv_image_set_src(..., nullptr)`), call `lv_obj_move_foreground(...)`, and call `lv_obj_invalidate(screen)`.
    - Never call LVGL APIs directly from non-LVGL tasks; use `lv_async_call()` or `LvLockGuard`.
    - Delete all created `lv_timer_t` timers and null widget pointers in `close()` / `cleanResource()`.
+   - Keep `lv_obj_t` counts lean before Wi-Fi init (under `LV_USE_CLIB_MALLOC=y` + `SPIRAM_MALLOC_ALWAYSINTERNAL=512`, small LVGL widgets consume internal SRAM): render text outlines via single `lv_label` + `LV_EVENT_DRAW_MAIN_BEGIN` instead of stacked background labels, keep live-view HUD text `>= 16 px`, and use `static lv_grad_dsc_t` with 10%-step `LV_OPA_*` constants.
+   - Any app holding active Wi-Fi/TCP/UDP sockets or reconnect tasks MUST register `orb_sys::registerPreSleepCallback()` on `begin()` (and clear it on `destroy()`) to stop tasks and close sockets before `orb_sys` tears down Wi-Fi/netif for Light Sleep.
 
 4. **Keep specifications synchronized**:
    - Whenever layout dimensions, color tokens, text labels, or state transitions change, update the corresponding `docs/apps/<app_name>/UI.md` or `docs/system/DESIGN_SYSTEM.md` in the same task.

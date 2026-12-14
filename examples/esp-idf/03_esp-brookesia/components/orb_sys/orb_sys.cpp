@@ -132,6 +132,10 @@ volatile bool s_sleep_task_active = false;
 volatile bool s_batt_mon_paused = false;
 volatile bool s_batt_mon_in_i2c = false;
 bool s_power_save_inhibit = false;
+#if CONFIG_PM_ENABLE
+esp_pm_lock_handle_t s_usb_pm_lock = nullptr;
+bool s_usb_pm_locked = false;
+#endif
 lv_obj_t *s_wake_shield = nullptr;
 lv_obj_t *s_manual_sleep_shield = nullptr;
 lv_obj_t *s_sleep_caution = nullptr;
@@ -554,6 +558,21 @@ void onPowerSaveTimer(lv_timer_t *t)
     s_low_batt_dim = low_batt;
     xSemaphoreGive(s_mutex);
 
+#if CONFIG_PM_ENABLE
+    if (s_usb_pm_lock) {
+        const bool want_usb_lock = (!batt.valid) || batt.vbus_in;
+        if (want_usb_lock && !s_usb_pm_locked) {
+            if (esp_pm_lock_acquire(s_usb_pm_lock) == ESP_OK) {
+                s_usb_pm_locked = true;
+            }
+        } else if (!want_usb_lock && s_usb_pm_locked) {
+            if (esp_pm_lock_release(s_usb_pm_lock) == ESP_OK) {
+                s_usb_pm_locked = false;
+            }
+        }
+    }
+#endif
+
     if (manual_sleep) {
         if (s_applied_brightness != 0) {
             s_applied_brightness = 0;
@@ -863,6 +882,11 @@ void startSystemServices(Phone &phone)
     };
     esp_err_t pm_ret = esp_pm_configure(&pm_cfg);
     ESP_LOGI(TAG, "ESP-PM DFS (240/80 MHz) configure: %s", esp_err_to_name(pm_ret));
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "usb_jtag", &s_usb_pm_lock) == ESP_OK && s_usb_pm_lock) {
+        if (esp_pm_lock_acquire(s_usb_pm_lock) == ESP_OK) {
+            s_usb_pm_locked = true;
+        }
+    }
 #endif
 
     // Initialize BOOT button (GPIO 0, Active Low with internal pull-up) for global sleep toggle

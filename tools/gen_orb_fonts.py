@@ -439,6 +439,33 @@ def icon_refresh(c: Canvas24) -> None:
     c.line([(18.8, 5.2), (19.0, 10.0), (14.2, 9.8)])
 
 
+def icon_drv_single(c: Canvas24) -> None:
+    # Single-shot frame (Sony alpha style)
+    c.round_rect(3.5, 5.5, 20.5, 18.5, 2.0)
+
+
+def icon_drv_cont(c: Canvas24) -> None:
+    # Continuous burst stacked frames (Sony alpha style)
+    c.round_rect(7.5, 8.5, 21.0, 19.5, 1.8)
+    c.line([(4.8, 16.5), (4.8, 6.0), (17.5, 6.0)])
+    c.line([(2.2, 13.5), (2.2, 3.5), (14.5, 3.5)])
+
+
+def icon_drv_timer(c: Canvas24) -> None:
+    # Self-timer dial with diagonal hand (Sony alpha style)
+    c.circle(12.0, 13.2, 7.2)
+    c.line([(12.0, 13.2), (7.8, 9.0)])
+    c.line([(9.5, 3.2), (14.5, 3.2)])
+    c.line([(12.0, 3.2), (12.0, 5.8)])
+
+
+def icon_drv_brk(c: Canvas24) -> None:
+    # Crisp bracket symbol [□] legible at 16x16
+    c.line([(6.0, 4.5), (2.5, 4.5), (2.5, 19.5), (6.0, 19.5)])
+    c.round_rect(8.0, 6.5, 16.0, 17.5, 1.5)
+    c.line([(18.0, 4.5), (21.5, 4.5), (21.5, 19.5), (18.0, 19.5)])
+
+
 ICONS: list[tuple[str, Callable[[Canvas24], None]]] = [
     ("arrow-left", icon_arrow_left),
     ("x", icon_x),
@@ -465,6 +492,10 @@ ICONS: list[tuple[str, Callable[[Canvas24], None]]] = [
     ("cloud-download", icon_cloud_download),
     ("lock", icon_lock),
     ("refresh", icon_refresh),
+    ("drv-single", icon_drv_single),
+    ("drv-cont", icon_drv_cont),
+    ("drv-timer", icon_drv_timer),
+    ("drv-brk", icon_drv_brk),
 ]
 
 

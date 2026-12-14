@@ -47,6 +47,7 @@ uint8_t s_last_disc_reason = 0;
 
 char s_connected_ssid[33] = {};
 char s_ip_str[20] = {};
+char s_gw_str[20] = {};
 int8_t s_rssi = -100;
 
 using WifiState = esp_brookesia::systems::phone::StatusBar::WifiState;
@@ -77,6 +78,7 @@ void onStaWifiEvent(void *arg, esp_event_base_t base, int32_t event_id, void *ev
             s_last_disc_reason = ev ? ev->reason : 0;
             s_connected = false;
             s_ip_str[0] = '\0';
+            s_gw_str[0] = '\0';
             if (s_connecting) {
                 if (s_retry_cnt < 2) {
                     s_retry_cnt++;
@@ -95,6 +97,7 @@ void onStaWifiEvent(void *arg, esp_event_base_t base, int32_t event_id, void *ev
         auto *ev = static_cast<ip_event_got_ip_t *>(event_data);
         if (ev) {
             std::snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&ev->ip_info.ip));
+            std::snprintf(s_gw_str, sizeof(s_gw_str), IPSTR, IP2STR(&ev->ip_info.gw));
         }
         wifi_ap_record_t ap = {};
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
@@ -243,6 +246,9 @@ bool ensureStaInitedLocked(char *out_err, size_t out_err_size)
     if (ret == ESP_OK) {
         ret = esp_wifi_start();
     }
+    if (ret == ESP_OK) {
+        esp_wifi_set_ps(WIFI_PS_NONE);
+    }
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_start(STA) failed: %s", esp_err_to_name(ret));
         if (out_err && out_err_size) std::snprintf(out_err, out_err_size, "Wi-Fi start error");
@@ -264,6 +270,7 @@ void teardownStaLocked(bool reset_status)
     s_connected = false;
     s_connected_ssid[0] = '\0';
     s_ip_str[0] = '\0';
+    s_gw_str[0] = '\0';
     s_rssi = -100;
 
     if (s_sta_inited) {
@@ -329,6 +336,7 @@ WifiStaInfo getWifiStaInfo(void)
         if (s_connected) {
             std::snprintf(info.connected_ssid, sizeof(info.connected_ssid), "%s", s_connected_ssid);
             std::snprintf(info.ip_str, sizeof(info.ip_str), "%s", s_ip_str);
+            std::snprintf(info.gw_str, sizeof(info.gw_str), "%s", s_gw_str);
             info.rssi = s_rssi;
         }
         xSemaphoreGive(s_sta_mutex);
@@ -447,6 +455,12 @@ bool wifiStaScan(WifiApEntry *out_list, size_t max_entries, size_t *out_count)
             e.rssi = recs[i].rssi;
             e.open = (recs[i].authmode == WIFI_AUTH_OPEN);
             dedup.push_back(e);
+            if (std::strncmp(sbuf, "DIRECT-", 7) == 0) {
+                ESP_LOGI(TAG, "Scan DIRECT AP '%s': ch=%u rssi=%d auth=%d pair=%d grp=%d",
+                         sbuf, static_cast<unsigned>(recs[i].primary), static_cast<int>(recs[i].rssi),
+                         static_cast<int>(recs[i].authmode), static_cast<int>(recs[i].pairwise_cipher),
+                         static_cast<int>(recs[i].group_cipher));
+            }
         }
     }
 
@@ -496,59 +510,85 @@ bool wifiStaConnect(const char *ssid, const char *password, uint32_t timeout_ms,
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 
-    wifi_config_t wcfg = {};
-    std::snprintf(reinterpret_cast<char *>(wcfg.sta.ssid), sizeof(wcfg.sta.ssid), "%s", ssid);
-    if (password && password[0] != '\0') {
-        std::snprintf(reinterpret_cast<char *>(wcfg.sta.password), sizeof(wcfg.sta.password), "%s", password);
-        wcfg.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
-    } else {
-        wcfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
-    }
-    wcfg.sta.pmf_cfg.capable = true;
-    wcfg.sta.pmf_cfg.required = false;
+    const bool has_pass = (password && password[0] != '\0');
+    const int max_passes = has_pass ? 2 : 1;
 
-    esp_err_t ret = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
-    if (ret != ESP_OK) {
-        if (out_err && out_err_size) std::snprintf(out_err, out_err_size, "Wi-Fi config error");
-        teardownStaLocked(true);
-        xSemaphoreGive(s_sta_mutex);
-        return false;
-    }
+    for (int pass = 0; pass < max_passes; ++pass) {
+        wifi_config_t wcfg = {};
+        std::snprintf(reinterpret_cast<char *>(wcfg.sta.ssid), sizeof(wcfg.sta.ssid), "%s", ssid);
+        if (has_pass) {
+            std::snprintf(reinterpret_cast<char *>(wcfg.sta.password), sizeof(wcfg.sta.password), "%s", password);
+            if (pass == 0) {
+                // Pass 0: Legacy WPA2-PSK (no PMF) — highest compatibility with Sony Wi-Fi Direct APs
+                wcfg.sta.threshold.authmode = WIFI_AUTH_WPA_PSK;
+                wcfg.sta.pmf_cfg.capable = false;
+                wcfg.sta.pmf_cfg.required = false;
+            } else {
+                // Pass 1: WPA2/WPA3-SAE (H2E + PMF capable) for modern WPA3-only routers/cameras
+                wcfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+                wcfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+                wcfg.sta.pmf_cfg.capable = true;
+                wcfg.sta.pmf_cfg.required = false;
+            }
+        } else {
+            wcfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
+            wcfg.sta.pmf_cfg.capable = false;
+            wcfg.sta.pmf_cfg.required = false;
+        }
 
-    xEventGroupClearBits(s_evt_group, BIT_GOT_IP | BIT_FAIL);
-    s_retry_cnt = 0;
-    s_last_disc_reason = 0;
-    s_connecting = true;
-    std::snprintf(s_connected_ssid, sizeof(s_connected_ssid), "%s", ssid);
+        esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+        esp_wifi_set_ps(WIFI_PS_NONE);
+        ESP_LOGI(TAG, "Connecting STA ssid='%s' pass_len=%u pass=%d",
+                 ssid, static_cast<unsigned>(has_pass ? std::strlen(password) : 0), pass);
+        esp_err_t ret = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
+        if (ret != ESP_OK) {
+            if (out_err && out_err_size) std::snprintf(out_err, out_err_size, "Wi-Fi config error");
+            teardownStaLocked(true);
+            xSemaphoreGive(s_sta_mutex);
+            return false;
+        }
 
-    ret = esp_wifi_connect();
-    if (ret != ESP_OK) {
+        xEventGroupClearBits(s_evt_group, BIT_GOT_IP | BIT_FAIL);
+        s_retry_cnt = 0;
+        s_last_disc_reason = 0;
+        s_connecting = true;
+        std::snprintf(s_connected_ssid, sizeof(s_connected_ssid), "%s", ssid);
+
+        ret = esp_wifi_connect();
+        if (ret != ESP_OK) {
+            s_connecting = false;
+            if (out_err && out_err_size) std::snprintf(out_err, out_err_size, "Connect start failed");
+            teardownStaLocked(true);
+            xSemaphoreGive(s_sta_mutex);
+            return false;
+        }
+
+        EventBits_t bits = xEventGroupWaitBits(
+            s_evt_group, BIT_GOT_IP | BIT_FAIL, pdTRUE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
+
+        if (bits & BIT_GOT_IP) {
+            ESP_LOGI(TAG, "Connected to %s (pass=%d, IP=%s, RSSI=%d)", s_connected_ssid, pass, s_ip_str, s_rssi);
+            xSemaphoreGive(s_sta_mutex);
+            return true;
+        }
+
         s_connecting = false;
-        if (out_err && out_err_size) std::snprintf(out_err, out_err_size, "Connect start failed");
-        teardownStaLocked(true);
-        xSemaphoreGive(s_sta_mutex);
-        return false;
+        ESP_LOGW(TAG, "Wi-Fi pass %d failed for %s (reason=%u)", pass, ssid, static_cast<unsigned>(s_last_disc_reason));
+        if (s_last_disc_reason == WIFI_REASON_NO_AP_FOUND) {
+            break; // AP not visible; no need for pass 1
+        }
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(150));
     }
-
-    EventBits_t bits = xEventGroupWaitBits(
-        s_evt_group, BIT_GOT_IP | BIT_FAIL, pdTRUE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
-
-    if (bits & BIT_GOT_IP) {
-        ESP_LOGI(TAG, "Connected to %s (IP=%s, RSSI=%d)", s_connected_ssid, s_ip_str, s_rssi);
-        xSemaphoreGive(s_sta_mutex);
-        return true;
-    }
-
-    s_connecting = false;
     if (out_err && out_err_size) {
         if (s_last_disc_reason == WIFI_REASON_AUTH_FAIL ||
             s_last_disc_reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
             s_last_disc_reason == WIFI_REASON_HANDSHAKE_TIMEOUT) {
-            std::snprintf(out_err, out_err_size, "Auth failed");
+            std::snprintf(out_err, out_err_size, "Auth failed (r=%u)", static_cast<unsigned>(s_last_disc_reason));
         } else if (s_last_disc_reason == WIFI_REASON_NO_AP_FOUND) {
             std::snprintf(out_err, out_err_size, "AP not found");
         } else {
-            std::snprintf(out_err, out_err_size, "Connect timeout");
+            std::snprintf(out_err, out_err_size, "Wi-Fi err (r=%u)", static_cast<unsigned>(s_last_disc_reason));
         }
     }
     ESP_LOGW(TAG, "Failed to connect to %s (reason=%u)", ssid, static_cast<unsigned>(s_last_disc_reason));

@@ -34,6 +34,10 @@ LV_FONT_DECLARE(orb_font_jp_16);
 #define ORB_ICON_CLOUD_DOWN  "\xEE\xA4\x96"
 #define ORB_ICON_LOCK        "\xEE\xA4\x97"
 #define ORB_ICON_REFRESH     "\xEE\xA4\x98"
+#define ORB_ICON_DRV_SINGLE  "\xEE\xA4\x99"
+#define ORB_ICON_DRV_CONT    "\xEE\xA4\x9A"
+#define ORB_ICON_DRV_TIMER   "\xEE\xA4\x9B"
+#define ORB_ICON_DRV_BRK     "\xEE\xA4\x9C"
 
 #define ORB_BULLET           "\xE2\x80\xA2"
 

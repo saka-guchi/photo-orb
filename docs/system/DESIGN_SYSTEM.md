@@ -199,6 +199,9 @@ AMOLED 完全消灯によるベゼル同化と、面コントラスト主体の�
 2. **全画面モード切替時の不透明背景 + `lv_obj_invalidate`**: アクティブな `lv_image` の上へ別フルスクリーン画面（空き画面・転送画面・設定メニュー等）を出す際は、不透明 `#000000 LV_OPA_COVER` コンテナを使用し、`lv_image_set_src(..., nullptr)` ＋ `lv_obj_move_foreground(...)` ＋ `lv_obj_invalidate(screen)` を確実に呼ぶ。
 3. **非 LVGL タスクからの UI 更新禁止**: HTTP サーバーやバッテリー監視などの別タスクからは `lv_async_call()` または `LvLockGuard` 経由でのみ LVGL を操作する。
 4. **LVGL タスクスタックとタイマー後始末**: `LVGL_TASK_STACK_SIZE = 40 * 1024`（PSRAM スタック）は削減しない。`close()` / `cleanResource()` では作成した `lv_timer_t` を必ず `lv_timer_del()` し、ウィジェット参照を `nullptr` に戻す。
+5. **LVGL オブジェクト増殖の禁止（内部 SRAM 保護・Wi-Fi 共存）**: `CONFIG_LV_USE_CLIB_MALLOC=y` + `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512` の環境では、`lv_obj_t` / `lv_label`（各約 200〜250 B）は **すべて内部 SRAM** から確保される。文字の黒縁取り等を複数 `lv_label` 重ねで実装すると 50〜70 個のオブジェクト増殖（約 15 KB 消費）で Wi-Fi STA の認証/アソシエーション用内部 SRAM が枯渇し `r=2` / `r=4` 切断エラーを誘発する。黒縁取り等の装飾は **単一 `lv_label`（`pad_all = 1`）＋ `LV_EVENT_DRAW_MAIN_BEGIN` での `lv_draw_label()` 描画** を使用すること。
+6. **ライブビュー重畳 HUD の最小サイズと CUD 配慮**: 1.75 インチ円形画面上の動的映像重畳テキストは **`16 px` 以上**（主数値 `18〜20 px`）を厳守し、`12 px` 以下の文字を映像上へ配置しない。16×16 モノクロアイコンは細かい内部記号を避け太線シルエットとする。また `lv_obj_set_style_bg_grad()` へ渡す `lv_grad_dsc_t` は必ず `static` 寿命とし、LVGL 9 の不透明度定数は 10% 刻み（`LV_OPA_50`, `LV_OPA_60` 等、`LV_OPA_55` は非存在）を使用する。
+7. **ハードウェア Light Sleep 前の通信停止フック必須（`registerPreSleepCallback`）**: `orb_sys::lightSleepWorkerTask()` は `wifiStaDisconnect()` 内で `esp_wifi_deinit()` + `esp_netif_destroy_default_wifi()` を実行する。TCP/UDP ソケットやバックグラウンド通信タスクを持つアプリは、起動時に **`orb_sys::registerPreSleepCallback(cb, ctx)`** を必ず登録（終了時に `nullptr` 解除）し、コールバック内（`bsp_display_lock()` 保持中）で `lv_image_set_src(..., nullptr)` とタスク・ソケット完全停止を完了させてからスリープへ移行させること（未登録だと LWIP/Wi-Fi 競合でパニック再起動する）。
 
 ---
 
@@ -214,3 +217,5 @@ AMOLED 完全消灯によるベゼル同化と、面コントラスト主体の�
 - [ ] Settings に新項目を追加する場合、2 列グリッド（幅 `304 px`, タイル `145×104 px`, `gap = 14 px`）に合わせ、編集可能項目の調整モーダルに `draft` 保持＋「キャンセル（`x`）」と「設定反映（`check`）」の 2 ボタン（`48×48 px`）を実装したか？
 - [ ] 新しい画面・オーバーレイ・モーダルを単一遷移関数（`show_view(view_id)`）に登録し、非表示時に `LV_OBJ_FLAG_HIDDEN` で確実に隠蔽しているか？
 - [ ] システムサービスとのデータ受け渡しは特定アプリへ直接依存せず、`orb_sys` のインターフェース経由で連携しているか？
+- [ ] Wi-Fi / TCP / UDP 通信を行うアプリでは `orb_sys::registerPreSleepCallback()` を登録し、スリープ前にソケットと通信タスクを完全停止させているか？
+- [ ] 映像重畳 HUD テキストは `16 px` 以上であり、装飾のために過剰な `lv_obj_t`（内部 SRAM 消費）を増やしていないか？
