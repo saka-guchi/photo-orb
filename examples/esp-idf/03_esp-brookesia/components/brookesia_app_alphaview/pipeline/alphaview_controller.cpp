@@ -9,6 +9,7 @@
 #include "nvs.h"
 #include "orb_sys.hpp"
 #include "ptp/ssdp_discovery.hpp"
+#include "storage/alphaview_gallery.hpp"
 
 namespace alphaview {
 
@@ -21,10 +22,9 @@ constexpr size_t PSRAM_MB_CAP = 256 * 1024;
 
 uint8_t mapQualityToSonyVal(uint8_t q)
 {
-    // Sony 0xD26A typical values: 1=Low, 2=Standard, 3=High
-    if (q == 0) return 1;
-    if (q == 2) return 3;
-    return 2;
+    // Sony 0xD26A (CrDeviceProperty_LiveView_Image_Quality) is a 2-value UINT8 enum:
+    // 0x01 = LOW, 0x02 = HIGH. Sending 0x03 is invalid and can stall the camera stream.
+    return (q == 0) ? 1 : 2;
 }
 
 } // namespace
@@ -45,9 +45,10 @@ AlphaViewController::~AlphaViewController(void)
 void AlphaViewController::loadPrefs(void)
 {
     orb_sys::initNvsOnce();
-    _prefs = {{}, {}, {}, true, true, 1};
+    _prefs = {{}, {}, {}, true, true, 1, 0, 1, 1, 0};
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
+        syncOverlayToDecoder();
         return;
     }
     size_t len = sizeof(_prefs.cam_ssid);
@@ -60,8 +61,13 @@ void AlphaViewController::loadPrefs(void)
     uint8_t u8 = 1;
     if (nvs_get_u8(h, "osd_on", &u8) == ESP_OK) _prefs.osd_on = (u8 != 0);
     if (nvs_get_u8(h, "frames_on", &u8) == ESP_OK) _prefs.frames_on = (u8 != 0);
-    if (nvs_get_u8(h, "lv_qual", &u8) == ESP_OK && u8 <= 2) _prefs.lv_quality = u8;
+    if (nvs_get_u8(h, "lv_qual", &u8) == ESP_OK) _prefs.lv_quality = (u8 == 0) ? 0 : 1;
+    if (nvs_get_u8(h, "ovl_mode", &u8) == ESP_OK && u8 <= 1) _prefs.ovl_mode = u8;
+    if (nvs_get_u8(h, "ovl_opa", &u8) == ESP_OK && u8 <= 2) _prefs.ovl_opacity = u8;
+    if (nvs_get_u8(h, "ovl_eth", &u8) == ESP_OK && u8 <= 2) _prefs.ovl_edge_th = u8;
+    if (nvs_get_u8(h, "ovl_ecol", &u8) == ESP_OK && u8 <= 3) _prefs.ovl_edge_col = u8;
     nvs_close(h);
+    syncOverlayToDecoder();
 }
 
 void AlphaViewController::savePrefs(void) const
@@ -77,6 +83,10 @@ void AlphaViewController::savePrefs(void) const
     nvs_set_u8(h, "osd_on", _prefs.osd_on ? 1 : 0);
     nvs_set_u8(h, "frames_on", _prefs.frames_on ? 1 : 0);
     nvs_set_u8(h, "lv_qual", _prefs.lv_quality);
+    nvs_set_u8(h, "ovl_mode", _prefs.ovl_mode);
+    nvs_set_u8(h, "ovl_opa", _prefs.ovl_opacity);
+    nvs_set_u8(h, "ovl_eth", _prefs.ovl_edge_th);
+    nvs_set_u8(h, "ovl_ecol", _prefs.ovl_edge_col);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -103,7 +113,11 @@ bool AlphaViewController::start(void)
     if (!_mb_jpeg) {
         _mb_jpeg = static_cast<uint8_t *>(heap_caps_malloc(PSRAM_MB_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     }
-    if (!_rx_buf || !_mb_jpeg) {
+    if (!_last_lv_jpg) {
+        _last_lv_jpg = static_cast<uint8_t *>(heap_caps_malloc(PSRAM_MB_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    _last_lv_len = 0;
+    if (!_rx_buf || !_mb_jpeg || !_last_lv_jpg) {
         ESP_LOGE(TAG, "PSRAM alloc failed for RX/mailbox");
         stop(false);
         return false;
@@ -132,7 +146,7 @@ bool AlphaViewController::start(void)
                                                         16384, this, 3, &_dec_task, 1,
                                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     BaseType_t ok_ptp = xTaskCreatePinnedToCore(&AlphaViewController::ptpTaskEntry, "av_ptp_task",
-                                                6144, this, 4, &_ptp_task, 0);
+                                                8192, this, 4, &_ptp_task, 0);
     if (ok_dec != pdPASS || ok_ptp != pdPASS) {
         ESP_LOGE(TAG, "Failed to create AlphaView tasks");
         stop(false);
@@ -165,6 +179,8 @@ void AlphaViewController::stop(bool disconnect_wifi)
         xSemaphoreGive(_snap_mux);
     }
 
+    _ovl_enabled = false;
+    _ref_name.clear();
     _decoder.releaseBuffers();
     if (_rx_buf) {
         heap_caps_free(_rx_buf);
@@ -174,6 +190,11 @@ void AlphaViewController::stop(bool disconnect_wifi)
         heap_caps_free(_mb_jpeg);
         _mb_jpeg = nullptr;
     }
+    if (_last_lv_jpg) {
+        heap_caps_free(_last_lv_jpg);
+        _last_lv_jpg = nullptr;
+    }
+    _last_lv_len = 0;
 
     orb_sys::setPowerSaveInhibit(false);
     if (disconnect_wifi) {
@@ -231,10 +252,111 @@ void AlphaViewController::setCameraWifi(const char *ssid, const char *pass)
 
 void AlphaViewController::setLiveViewQuality(uint8_t q)
 {
-    if (q > 2) q = 1;
-    _prefs.lv_quality = q;
+    _prefs.lv_quality = (q == 0) ? 0 : 1;
     savePrefs();
     _quality_dirty.store(true);
+}
+
+void AlphaViewController::syncOverlayToDecoder(void)
+{
+    OverlayConfig cfg = {};
+    cfg.enabled = _ovl_enabled && _decoder.hasReference();
+    cfg.mode = (_prefs.ovl_mode == 1) ? OverlayMode::EDGE : OverlayMode::GHOST;
+    cfg.opacity_idx = _prefs.ovl_opacity;
+    cfg.edge_thresh_idx = _prefs.ovl_edge_th;
+    cfg.edge_color_idx = _prefs.ovl_edge_col;
+    _decoder.setOverlayConfig(cfg);
+}
+
+void AlphaViewController::setOverlayEnabled(bool on)
+{
+    _ovl_enabled = on && _decoder.hasReference();
+    syncOverlayToDecoder();
+}
+
+bool AlphaViewController::selectReferencePhoto(const std::string &name)
+{
+    uint8_t *tmp = static_cast<uint8_t *>(
+        heap_caps_malloc(AlphaViewGallery::MAX_JPEG_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+    );
+    if (!tmp) {
+        ESP_LOGE(TAG, "PSRAM alloc failed for ref JPEG load");
+        return false;
+    }
+    size_t len = 0;
+    bool ok = AlphaViewGallery::readJpeg(name, tmp, AlphaViewGallery::MAX_JPEG_BYTES, &len);
+    if (ok) {
+        ok = _decoder.setReferenceJpeg(tmp, len);
+    }
+    heap_caps_free(tmp);
+    if (!ok) {
+        return false;
+    }
+    _ref_name = name;
+    _ovl_enabled = true;
+    syncOverlayToDecoder();
+    return true;
+}
+
+bool AlphaViewController::selectReferenceRgb565(const std::string &name, const uint16_t *rgb565)
+{
+    if (!_decoder.setReferenceRgb565(rgb565)) {
+        return false;
+    }
+    _ref_name = name;
+    _ovl_enabled = true;
+    syncOverlayToDecoder();
+    return true;
+}
+
+void AlphaViewController::setGalleryActive(bool active)
+{
+    _gallery_active.store(active);
+}
+
+bool AlphaViewController::decodeGalleryPreviewIntoSlot(const uint8_t *jpeg_data, size_t jpeg_len,
+                                                       const uint16_t **out_rgb565)
+{
+    return _decoder.decodeGalleryIntoSlot0(jpeg_data, jpeg_len, out_rgb565);
+}
+
+void AlphaViewController::clearReferencePhoto(void)
+{
+    _ovl_enabled = false;
+    _ref_name.clear();
+    _decoder.clearReference();
+    syncOverlayToDecoder();
+}
+
+void AlphaViewController::setOverlayMode(uint8_t mode)
+{
+    _prefs.ovl_mode = (mode == 1) ? 1 : 0;
+    savePrefs();
+    syncOverlayToDecoder();
+}
+
+void AlphaViewController::setOverlayOpacity(uint8_t idx)
+{
+    if (idx > 2) idx = 1;
+    _prefs.ovl_opacity = idx;
+    savePrefs();
+    syncOverlayToDecoder();
+}
+
+void AlphaViewController::setOverlayEdgeThresh(uint8_t idx)
+{
+    if (idx > 2) idx = 1;
+    _prefs.ovl_edge_th = idx;
+    savePrefs();
+    syncOverlayToDecoder();
+}
+
+void AlphaViewController::setOverlayEdgeColor(uint8_t idx)
+{
+    if (idx > 3) idx = 0;
+    _prefs.ovl_edge_col = idx;
+    savePrefs();
+    syncOverlayToDecoder();
 }
 
 void AlphaViewController::getSnapshot(UiSnapshot &out)
@@ -346,14 +468,14 @@ void AlphaViewController::decTaskLoop(void)
             xSemaphoreGive(_mb_mux);
         }
 
-        if (!got) continue;
+        if (!got || _gallery_active.load()) continue;
 
         const uint8_t *slot_ptr = nullptr;
         ScreenRect rects[MAX_FOCAL_FRAMES] = {};
         uint8_t rect_cnt = 0;
         uint16_t sw = 0, sh = 0;
 
-        if (_decoder.decodeAndCropTo466(local_jpg, len, frames, frame_cnt,
+        if (_decoder.decodeAndCropTo466(local_jpg, len, frames, frame_cnt, !is_pv,
                                         &slot_ptr, rects, &rect_cnt, &sw, &sh)) {
             fps_frames++;
             const int64_t now = esp_timer_get_time();
@@ -473,7 +595,49 @@ void AlphaViewController::ptpTaskLoop(void)
 
         int64_t last_lv_us = 0;
         int64_t last_prop_us = esp_timer_get_time();
+        int64_t last_save_us = 0;
+        uint16_t tracked_obj_in_mem = osd.has_obj_in_mem ? osd.obj_in_mem : 0;
+        uint32_t tracked_remain = osd.has_remain_shots ? osd.remain_shots : 0;
+        bool has_tracked_remain = osd.has_remain_shots;
         int consecutive_err = 0;
+
+        auto saveBestCapturedJpeg = [&](bool try_postview, bool push_review) -> bool {
+            if (try_postview) {
+                size_t pv_len = 0;
+                if (_ptp.fetchPostViewImage(_rx_buf, PSRAM_RX_CAP, &pv_len, &_stop_req)) {
+                    const uint8_t *jpg = _rx_buf;
+                    size_t jlen = pv_len;
+                    if (!(jpg[0] == 0xFF && jpg[1] == 0xD8)) {
+                        for (size_t k = 0; k + 2 < pv_len && k < 256; ++k) {
+                            if (_rx_buf[k] == 0xFF && _rx_buf[k + 1] == 0xD8) {
+                                jpg = _rx_buf + k;
+                                jlen = pv_len - k;
+                                break;
+                            }
+                        }
+                    }
+                    if (LiveViewDecoder::isDecodableJpeg(jpg, jlen)) {
+                        AlphaViewGallery::saveJpeg(jpg, jlen);
+                        if (push_review) {
+                            pushToMailbox(jpg, jlen, nullptr, 0, true);
+                        }
+                        ESP_LOGI(TAG, "Saved PostView JPEG (%u B)", static_cast<unsigned>(jlen));
+                        return true;
+                    }
+                    ESP_LOGW(TAG, "PostView JPEG not decodable (%u B), falling back to LiveView JPEG",
+                             static_cast<unsigned>(jlen));
+                }
+            }
+            if (_last_lv_jpg && _last_lv_len > 16 && LiveViewDecoder::isDecodableJpeg(_last_lv_jpg, _last_lv_len)) {
+                AlphaViewGallery::saveJpeg(_last_lv_jpg, _last_lv_len);
+                if (push_review) {
+                    pushToMailbox(_last_lv_jpg, _last_lv_len, nullptr, 0, true);
+                }
+                ESP_LOGI(TAG, "Saved LiveView fallback JPEG (%u B)", static_cast<unsigned>(_last_lv_len));
+                return true;
+            }
+            return false;
+        };
 
         // 4. LiveView streaming loop
         while (!_stop_req.load() && !_reconnect_req.load()) {
@@ -490,35 +654,26 @@ void AlphaViewController::ptpTaskLoop(void)
                         _snap.shutter_flash_seq++;
                         xSemaphoreGive(_snap_mux);
                     }
-                    // Wait up to 2s for post-view image (0xD215)
+                    // Wait up to 1.5s for post-view image (0xD215)
                     bool got_pv = false;
                     const int64_t t_wait = esp_timer_get_time();
                     while (!_stop_req.load() && !_reconnect_req.load() &&
-                           (esp_timer_get_time() - t_wait) < 2000000) {
+                           (esp_timer_get_time() - t_wait) < 1500000) {
                         vTaskDelay(pdMS_TO_TICKS(120));
                         _ptp.pollDeviceProps(true, _rx_buf, PSRAM_RX_CAP, osd, &_stop_req);
                         if (osd.has_obj_in_mem && osd.obj_in_mem != prev_obj && osd.obj_in_mem >= 0x8000) {
-                            size_t pv_len = 0;
-                            if (_ptp.fetchPostViewImage(_rx_buf, PSRAM_RX_CAP, &pv_len, &_stop_req)) {
-                                // Post-view object may be raw JPEG or have header; locate SOI
-                                const uint8_t *jpg = _rx_buf;
-                                size_t jlen = pv_len;
-                                if (!(jpg[0] == 0xFF && jpg[1] == 0xD8)) {
-                                    for (size_t k = 0; k + 2 < pv_len && k < 256; ++k) {
-                                        if (_rx_buf[k] == 0xFF && _rx_buf[k + 1] == 0xD8) {
-                                            jpg = _rx_buf + k;
-                                            jlen = pv_len - k;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (jlen > 16 && jpg[0] == 0xFF && jpg[1] == 0xD8) {
-                                    pushToMailbox(jpg, jlen, nullptr, 0, true);
-                                    got_pv = true;
-                                }
-                            }
+                            got_pv = saveBestCapturedJpeg(true, true);
                             break;
                         }
+                    }
+                    if (!got_pv) {
+                        got_pv = saveBestCapturedJpeg(false, true);
+                    }
+                    last_save_us = esp_timer_get_time();
+                    if (osd.has_obj_in_mem) tracked_obj_in_mem = osd.obj_in_mem;
+                    if (osd.has_remain_shots) {
+                        tracked_remain = osd.remain_shots;
+                        has_tracked_remain = true;
                     }
                     if (got_pv) {
                         _dismiss_pv_req.store(false);
@@ -560,21 +715,78 @@ void AlphaViewController::ptpTaskLoop(void)
             consecutive_err = 0;
 
             if (resp == PTP_RESP_ACCESS_DENIED || rx_len == 0) {
+                static int64_t s_last_deny_log = 0;
+                const int64_t t_now = esp_timer_get_time();
+                if (t_now - s_last_deny_log >= 2000000) {
+                    s_last_deny_log = t_now;
+                    ESP_LOGW(TAG, "fetchLiveView empty/denied: resp=0x%04X rx_len=%u",
+                             static_cast<unsigned>(resp), static_cast<unsigned>(rx_len));
+                }
                 vTaskDelay(pdMS_TO_TICKS(20));
                 continue;
             }
             if (resp == PTP_RESP_OK && rx_len > 16) {
                 LiveViewFrameView view = {};
                 if (parseLiveViewDataset(_rx_buf, rx_len, view)) {
-                    pushToMailbox(view.jpeg_ptr, view.jpeg_len, view.frames, view.frame_count, false);
+                    if (view.jpeg_len > PSRAM_MB_CAP) {
+                        static int64_t s_last_mb_log = 0;
+                        const int64_t t_now = esp_timer_get_time();
+                        if (t_now - s_last_mb_log >= 2000000) {
+                            s_last_mb_log = t_now;
+                            ESP_LOGW(TAG, "LV JPEG too large for mailbox: %u > %u B",
+                                     static_cast<unsigned>(view.jpeg_len),
+                                     static_cast<unsigned>(PSRAM_MB_CAP));
+                        }
+                    } else {
+                        if (_last_lv_jpg && view.jpeg_len > 16) {
+                            std::memcpy(_last_lv_jpg, view.jpeg_ptr, view.jpeg_len);
+                            _last_lv_len = view.jpeg_len;
+                        }
+                        pushToMailbox(view.jpeg_ptr, view.jpeg_len, view.frames, view.frame_count, false);
+                    }
+                } else {
+                    static int64_t s_last_parse_log = 0;
+                    const int64_t t_now = esp_timer_get_time();
+                    if (t_now - s_last_parse_log >= 2000000) {
+                        s_last_parse_log = t_now;
+                        ESP_LOGW(TAG, "parseLiveViewDataset failed (rx_len=%u / cap=%u)",
+                                 static_cast<unsigned>(rx_len), static_cast<unsigned>(PSRAM_RX_CAP));
+                    }
                 }
             }
 
-            // Poll OSD properties every 500ms (diff mode)
+            // Poll OSD properties every 500ms (diff mode) & auto-ingest camera-triggered shots
             const int64_t prop_now = esp_timer_get_time();
             if (prop_now - last_prop_us >= 500000) {
                 last_prop_us = prop_now;
                 if (_ptp.pollDeviceProps(true, _rx_buf, PSRAM_RX_CAP, osd, &_stop_req)) {
+                    const bool obj_triggered =
+                        osd.has_obj_in_mem && osd.obj_in_mem >= 0x8000 && osd.obj_in_mem != tracked_obj_in_mem;
+                    const bool remain_dropped =
+                        osd.has_remain_shots && has_tracked_remain && osd.remain_shots < tracked_remain;
+
+                    if ((obj_triggered || remain_dropped) && (prop_now - last_save_us) >= 1000000) {
+                        ESP_LOGI(TAG, "Camera-side shutter detected (obj=0x%04X, remain=%u->%u) -> auto-saving",
+                                 static_cast<unsigned>(osd.obj_in_mem),
+                                 static_cast<unsigned>(tracked_remain),
+                                 static_cast<unsigned>(osd.remain_shots));
+                        if (saveBestCapturedJpeg(obj_triggered, false)) {
+                            last_save_us = esp_timer_get_time();
+                            if (_snap_mux && xSemaphoreTake(_snap_mux, pdMS_TO_TICKS(20)) == pdTRUE) {
+                                _snap.shutter_flash_seq++;
+                                xSemaphoreGive(_snap_mux);
+                            }
+                        }
+                    }
+
+                    if (osd.has_obj_in_mem) {
+                        tracked_obj_in_mem = osd.obj_in_mem;
+                    }
+                    if (osd.has_remain_shots) {
+                        tracked_remain = osd.remain_shots;
+                        has_tracked_remain = true;
+                    }
+
                     if (_snap_mux && xSemaphoreTake(_snap_mux, pdMS_TO_TICKS(15)) == pdTRUE) {
                         _snap.osd = osd;
                         xSemaphoreGive(_snap_mux);

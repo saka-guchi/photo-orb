@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -29,6 +30,7 @@ private:
     enum class ViewId : uint8_t {
         CONNECT = 0,
         LIVE,
+        GALLERY,
         SETTINGS,
         WIFI_LIST,
         WIFI_PASS,
@@ -48,18 +50,41 @@ private:
 
     void buildConnectView(void);
     void buildLiveView(void);
+    void buildGalleryView(void);
     void buildSettingsView(void);
     void buildWifiListView(void);
     void buildWifiPassView(void);
     void buildIpInputView(void);
 
+    void destroyGalleryView(void);
+    void destroySettingsView(void);
+    void destroyWifiListView(void);
+    void destroyWifiPassView(void);
+    void destroyIpInputView(void);
+
     void showView(ViewId v);
     void showDock(bool show);
+    void showLiveToast(const char *msg);
     void updateDockButtons(void);
     void updateSettingsUi(const UiSnapshot &snap);
     void updateOsdLabels(const UiSnapshot &snap);
     void updateReticles(const UiSnapshot &snap);
     void pollPwrButton(bool streaming);
+
+    enum class GalleryMode : uint8_t {
+        BROWSE = 0,
+        PICK_REF = 1,
+    };
+
+    void openGallery(ViewId return_view, GalleryMode mode);
+    void refreshGallery(bool keep_index);
+    void showGalleryIndex(size_t idx);
+    void stepGallery(int delta);
+    void applyCurrentGalleryAsOverlay(void);
+    void releaseGalleryPreviewBuf(void);
+    void showGalleryDeleteModal(bool show);
+    void confirmGalleryDelete(void);
+    static void onGalleryTouch(lv_event_t *e);
 
     void startWifiScan(void);
     void populateWifiList(void);
@@ -68,6 +93,7 @@ private:
 
     static void onTickTimer(lv_timer_t *t);
     static void onDockHideTimer(lv_timer_t *t);
+    static void onToastTimer(lv_timer_t *t);
     static void onFlashTimer(lv_timer_t *t);
     static void onPreSleep(void *ctx);
     static void wifiScanTask(void *arg);
@@ -84,6 +110,7 @@ private:
     // Root view containers (exclusive showView)
     lv_obj_t *_v_connect = nullptr;
     lv_obj_t *_v_live = nullptr;
+    lv_obj_t *_v_gallery = nullptr;
     lv_obj_t *_v_settings = nullptr;
     lv_obj_t *_v_wifi_list = nullptr;
     lv_obj_t *_v_wifi_pass = nullptr;
@@ -100,30 +127,51 @@ private:
     lv_obj_t *_reticles[MAX_FOCAL_FRAMES] = {};
     lv_obj_t *_osd_top_grad = nullptr;
     lv_obj_t *_osd_top_wrap = nullptr;
-    lv_obj_t *_badge_mode = nullptr;
-    lv_obj_t *_lbl_mode = nullptr;
+    lv_obj_t *_mode_grp = nullptr;
+    OutlinedLabel _ol_cam_icon;
+    OutlinedLabel _ol_mode;
     OutlinedLabel _ol_bat_icon;
     OutlinedLabel _ol_bat_pct;
     OutlinedLabel _ol_remain;
-    OutlinedLabel _ol_drv_icon;
-    OutlinedLabel _ol_drive;
-    OutlinedLabel _ol_wb;
+    OutlinedLabel _ol_af_mode;
     OutlinedLabel _ol_area;
     lv_obj_t *_osd_bot_grad = nullptr;
     lv_obj_t *_osd_bot_wrap = nullptr;
     OutlinedLabel _ol_ss;
     OutlinedLabel _ol_ap;
+    OutlinedLabel _ol_ev_pm;
     OutlinedLabel _ol_ev;
-    lv_obj_t *_af_dot = nullptr;
-    OutlinedLabel _ol_af_mode;
     OutlinedLabel _ol_iso;
+    OutlinedLabel _ol_wb;
+    OutlinedLabel _ol_dro;
     lv_obj_t *_lbl_review_pill = nullptr;
+    lv_obj_t *_lbl_toast = nullptr;
     lv_obj_t *_flash_overlay = nullptr;
     lv_obj_t *_dock_bar = nullptr;
     lv_obj_t *_btn_dock_osd = nullptr;
-    lv_obj_t *_btn_dock_frames = nullptr;
-    char _last_mode_text[8] = {};
-    uint8_t _last_af_visual = 0xFF;
+    lv_obj_t *_btn_dock_ovl = nullptr;
+
+    // VIEW_GALLERY widgets & state (AlphaView-only /littlefs/alphaview/)
+    lv_obj_t *_gal_img = nullptr;
+    lv_obj_t *_gal_touch_layer = nullptr;
+    lv_image_dsc_t _gal_dsc = {};
+    const uint16_t *_gal_slot_ptr = nullptr;
+    bool _gal_decoded_ok = false;
+    lv_point_t _gal_press_pt = {};
+    bool _gal_pressing = false;
+    lv_obj_t *_lbl_gal_count = nullptr;
+    lv_obj_t *_lbl_gal_ref_badge = nullptr;
+    lv_obj_t *_lbl_gal_empty = nullptr;
+    lv_obj_t *_lbl_gal_hint = nullptr;
+    lv_obj_t *_btn_gal_prev = nullptr;
+    lv_obj_t *_btn_gal_next = nullptr;
+    lv_obj_t *_btn_gal_use = nullptr;
+    lv_obj_t *_btn_gal_del = nullptr;
+    lv_obj_t *_gal_del_modal = nullptr;
+    std::vector<std::string> _gal_files;
+    size_t _gal_index = 0;
+    ViewId _gal_return_view = ViewId::LIVE;
+    GalleryMode _gal_mode = GalleryMode::BROWSE;
 
     // VIEW_SETTINGS widgets
     lv_obj_t *_lbl_set_ip = nullptr;
@@ -131,7 +179,12 @@ private:
     lv_obj_t *_lbl_set_info = nullptr;
     lv_obj_t *_btn_set_osd = nullptr;
     lv_obj_t *_btn_set_frames = nullptr;
-    lv_obj_t *_btn_qual[3] = {};
+    lv_obj_t *_btn_qual[2] = {};
+    lv_obj_t *_btn_ovl_mode[2] = {};
+    lv_obj_t *_btn_ovl_opa[3] = {};
+    lv_obj_t *_btn_ovl_eth[3] = {};
+    lv_obj_t *_btn_ovl_ecol[4] = {};
+    lv_obj_t *_btn_set_clear_ref = nullptr;
 
     // VIEW_WIFI_LIST widgets
     lv_obj_t *_wifi_list_cont = nullptr;
@@ -150,6 +203,7 @@ private:
     // Timers & state tracking
     lv_timer_t *_tick_timer = nullptr;
     lv_timer_t *_dock_timer = nullptr;
+    lv_timer_t *_toast_timer = nullptr;
     lv_timer_t *_flash_timer = nullptr;
     uint32_t _last_frame_seq = 0;
     uint32_t _last_flash_seq = 0;

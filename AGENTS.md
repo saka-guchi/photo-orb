@@ -53,8 +53,9 @@
   - ビルド後の `build/esp-brookesia.bin` が `partitions.csv` の `factory` パーティションサイズ（6 MB）に十分収まっていることを確認する。
 - **実機フラッシュ禁止（事前確認必須）**:
   - `idf.py flash` / `idf.py monitor` 等の実機書き込みコマンドを **ユーザー確認なしに自動実行しない**。ビルド成功後に結果を報告し、書き込み可否をユーザーへ確認する。
-- **BSP / LVGL 安全設定の維持**:
+- **BSP / LVGL / USB 自動フラッシュ安全設定の維持**:
   - `examples/esp-idf/03_esp-brookesia/main/main.cpp` の `LVGL_TASK_STACK_SIZE`（40 KB PSRAM スタック）および `sdkconfig.defaults` の PSRAM 設定は削減しない。
+  - **USB-Serial/JTAG 通常起動時認識の維持（BOOT モード強制の再発防止）**: `sdkconfig.defaults` で `CONFIG_PM_ENABLE=y` や `CONFIG_FREERTOS_USE_TICKLESS_IDLE=y`（DFS 周波数切替・Tickless Idle）を有効化しないこと（バッテリー駆動中からの USB 後挿し時に Enumeration が失敗し、BOOT モードでないと書き込めなくなるため）。省電力は `esp_light_sleep_start()`（BOOT ボタン手動 Light Sleep）＋自動画面消灯＋IMU パワーダウンで実現し、`CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y` を維持する。
 
 ## 4. 設計方針とアーキテクチャ原則
 
@@ -63,8 +64,13 @@
 2. **PC ブラウザ前処理 + ESP32 軽量受信・保存**:
    - 画像クロップ（中央最大正方形フィット）、パン・ズーム（黒余白補完）、外周黒フェード（0%〜100%）、Exif 抽出、466×466 Baseline JPEG エンコードはすべて **PC ブラウザ側 Canvas** で実行する。
    - ESP32 側は SoftAP + `esp_http_server` で `PORB` 単一バイナリフレームを受信・検証し、LittleFS へ原子的書き込み（`.tmp` → `rename()`）を行う。
-3. **PSRAM 優先利用とデコード設計**:
+3. **PSRAM 優先利用・内部 SRAM 保護（`wifi out of ram` 再発防止の鉄則）**:
    - 大容量バッファ（デコード済み 466×466 RGB565 フレーム `434,312 B ≈ 424 KB` × 2 スロット、JPEG 読み込み一時バッファ、Wi-Fi/LWIP 動的バッファ等）は **8 MB Octal PSRAM (`MALLOC_CAP_SPIRAM`)** を優先使用する。
+   - **重要（LVGL 9 × `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512` の罠）**: `LV_USE_CLIB_MALLOC=y` 下では `lv_obj_create()` 等の小規模確保（<= 512 B）は **すべて内部 SRAM を消費** する。Wi-Fi を使用するアプリ（`AlphaView`・`Photo` 等）で `begin()` 時に全サブビュー（Settings・Gallery・Keyboard・Keypad 等）を一括事前生成すると、機能追加のたびに Wi-Fi 初期化前の内部 SRAM が枯渇し **`wifi out of ram`** が再発する。
+   - **必須ルール**:
+     1. 常駐ビュー（例: `VIEW_CONNECT`, `VIEW_LIVE`）以外のサブビューは **`begin()` で事前生成せず、`showView()` 遷移時に遅延生成（Lazy Build）し、離脱時に `lv_obj_delete_async()` で即破棄してポインタを `nullptr` 化** すること。
+     2. ライブビュー HUD の縁取り等に複数 `lv_label` の重ね配置を禁止し、単一 `lv_label` + `LV_EVENT_DRAW_MAIN_BEGIN` を使うこと。
+     3. Flash/NVS に触れないワーカータスクのスタックは `xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)` で PSRAM へ逃がし、内部 SRAM スタックタスクを増やさないこと。
    - 既存導入済みの `espressif/esp_new_jpeg` により 466×466 Baseline JPEG を直接 `JPEG_PIXEL_FORMAT_RGB565_LE` へデコードする（16 バイトアライン必須）。
 4. **HTML アセットの単一ソース化**:
    - アップローダー UI の正本は `tools/uploader-mock/index.html`（日本語デフォルト・JA/EN 切替対応）とし、実機ファームウェアにはビルド前またはスクリプトで gzip 圧縮（`uploader.html.gz`）して埋め込む（外部 CDN 依存禁止）。
@@ -132,3 +138,26 @@
 - **2026-12-15 — AlphaView ライブビュー HUD 刷新（α9 III 準拠・黒縁アウトライン・最小 16px）**:
   - 実機撮影（`temp/fisheye.jpg`）に基づき、1.75 インチ真円 AMOLED 上での判読下限を **`16px` 以上**（上部状態 `16px`・下部 AF/ISO `18px`・主露出 SS/F/EV `20px`）へ引き上げ、Sony α9 III 同様に **上部＝モードバッジ＋バッテリー＋残り枚数＋ドライブ/WB/AFエリア**、**下部＝露出トライアングル＋AFインジケータ＋ISO** へ再配置した。
   - 動的背景（白飛び〜暗所）でのコントラスト確保のため、半透明ピルを廃止し **単一 `lv_label`（`pad_all = 1`）+ `LV_EVENT_DRAW_MAIN_BEGIN` 4 方向斜めオフセット（`±1px`, `#000000`）描画の `OutlinedLabel`（ダーティキャッシュ付き）＋ `static lv_grad_dsc_t` 上下薄グラデーション（`LV_OPA_50`/`LV_OPA_60`、LVGL 9 に `LV_OPA_55` は非存在）** を導入。**重要教訓**: 当初 1 項目あたり背面 4 ラベル＋`wrap` の計 6 `lv_obj_t`（計 +66 オブジェクト）を生成したところ、`LV_USE_CLIB_MALLOC=y` + `SPIRAM_MALLOC_ALWAYSINTERNAL=512` により Wi-Fi 接続前の内部 SRAM が約 15KB 余計に圧迫され `r=2`/`r=4` 接続エラーが発生した。`LV_EVENT_DRAW_MAIN_BEGIN` 単一ラベル描画へ置換して 55 オブジェクト削減することで内部 SRAM 消費を元水準へ戻した。`tools/gen_orb_fonts.py` へ α 風ドライブモード専用アイコン 4 種（`ORB_ICON_DRV_{SINGLE,CONT,TIMER,BRK}`、ブラケットは 16px 視認性重視の `[□]` 形状）を追加し、α9 III 実測 `0x5013` 値（`0x1`=単写, `0x18010`=Hi+, `0x10002`=Hi, `0x18015`=Mid, `0x18012`=Lo, `0x38003..5`=タイマー, `0x4xxxx`〜`0x7xxxx`=各種ブラケット）へ完全対応。
+- **2026-12-15 — AlphaView 画角合わせオーバーレイ（Ghost / Sobel Edge）& 専用ギャラリー（`/littlefs/alphaview/`）実装**:
+  - **独立ストレージ (`storage/alphaview_gallery.cpp`)**: PWR 短押し撮影時に取得した PostView JPEG（未取得時は直前 LiveView JPEG）を `/littlefs/alphaview/av_XXXXXXXX.jpg` へ原子的保存（最大 200 枚、空き 512 KB 未満で最古削除）。`Photo` アプリの正方形専用領域（`/littlefs/photos/`）とは完全分離し、ランチャー追加なしの内部画面 `VIEW_GALLERY` で閲覧・中央タップ参照設定・確認モーダル付き削除を完結させた。
+  - **Core 1 直接合成 (`LiveViewDecoder`)**: 参照設定時に 1 回だけ PSRAM へ `466×466 RGB565`（424 KB）と `8-bit Sobel エッジ強度マップ`（217 KB）を事前生成し、Core 1 のリサイズループ内で **Ghost（25/50/75% 乗算なしビット演算ブレンド）** または **Edge（Low/Mid/High 閾値・Yellow/Red/Cyan/White 色上書き）** を直接合成。8-bit マップ保持により Settings からの閾値・色変更時に再デコード不要で即反映。PostView レビュー表示時はオーバーレイを自動除外。
+  - **UI 整理 (`AlphaViewUi`)**: `Frames`（AF/顔/トラッキング枠）を `OSD` に包含（`osd_on && frames_on`）することで下部ドックを 1 列 5 ボタン（`[OSD] [OVL] [Gallery] [Settings] [Home]`、`y=386`, `gap=12`, 幅 `278 px`）へ収約。`Gallery` の PSRAM プレビューバッファは画面離脱時に即解放。設定値（`ovl_mode`, `ovl_opa`, `ovl_eth`, `ovl_ecol`）は NVS `"alphaview"` 永続化。ESP-IDF v5.5.6 ビルド成功（`esp-brookesia.bin`: `0x402f10` / 4,206,352 B、空き 33%）。なお `sdkconfig.defaults` では `LV_FONT_MONTSERRAT_14` が無効のため、UI ラベルには `10/12/16/18/20` を使用すること。
+- **2026-12-16 — `wifi out of ram` 恒久対策（AlphaView サブビュー遅延生成 & 離脱時破棄）**:
+  - **根本原因**: `AlphaViewUi::begin()` が Wi-Fi 初期化前に全 7 ビュー（`GALLERY`・`SETTINGS`・`WIFI_LIST`・`WIFI_PASS` の `lv_keyboard`・`IP_INPUT` を含む 150+ 個の `lv_obj_t`）を一括事前生成していたため、Settings/Gallery へのボタン追加で `LV_USE_CLIB_MALLOC=y` + `SPIRAM_MALLOC_ALWAYSINTERNAL=512` 下の内部 SRAM が枯渇し `wifi out of ram` が再発した。
+  - **恒久対策**: `begin()` の事前生成を常駐ビュー（`CONNECT`, `LIVE`）のみに限定し、他 5 サブビューは `showView()` 遷移時に遅延生成・離脱時に `lv_obj_delete_async()` で即破棄する構造へ変更（`openWifiPassFor` / `openIpInput` は `showView()` 後にウィジェット値を設定）。あわせて `AGENTS.md`・`ARCHITECTURE.md`・`alphaview/DESIGN.md`・`orb-ui-design/SKILL.md` へ再発防止ルールを明文化した。
+- **2026-12-16 — 通常起動時 USB-Serial/JTAG (`COM3`) 未認識（BOOT モード強制）の恒久対策**:
+  - **根本原因**: `CONFIG_PM_ENABLE=y` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE=y` 下でバッテリー駆動中（`vbus_in == false`）に CPU が 80 MHz / Tickless Idle 状態となり、USB ケーブル後挿し時に `batteryMonitorTask` の 5 秒ポーリングより先に Windows の USB Enumeration が走って失敗していた。
+  - **恒久対策**: `sdkconfig.defaults` で `CONFIG_PM_ENABLE=n` / `CONFIG_FREERTOS_USE_TICKLESS_IDLE=n` に固定し、通常起動・後挿し時の USB-Serial/JTAG 自動認識を常時安定化（BOOT ボタンによる `esp_light_sleep_start()` は `CONFIG_PM_ENABLE` 非依存のためそのまま維持）。`AGENTS.md` / `ARCHITECTURE.md` に禁止ルールを明記した。
+- **2026-12-16 — AlphaView ギャラリー黒画面修正 & カメラ側シャッター自動取り込み対応**:
+  - **黒画面の根本原因**: `SonyPtpClient::fetchPostViewImage()` がフル解像度本画像ハンドル `0xFFFFC001`（数 MB〜RAW）を先に要求し、256 KB の `_rx_buf` で途中切り捨てられた破損／2048px 超 JPEG をそのまま LittleFS へ保存していたため、ギャラリー再生時に `decodeJpegToSquare466()` が失敗して真っ暗表示となっていた。
+  - **修正**: `fetchPostViewImage()` をリサイズ済み PostView `0xFFFFC003` 専用（`len < rx_cap` 必須）に限定し、保存前に `LiveViewDecoder::isDecodableJpeg()` でヘッダ・解像度（`<= 2048px`）を検証、不可時は確実にデコード可能な直前 LiveView JPEG（`1024×680`）をフォールバック保存する設計へ変更。さらに 500ms `pollDeviceProps` で `obj_in_mem` (`0xD215`) 変化または `remain_shots` (`0xD249`) 減少を検知し、カメラ本体側シャッター操作でも自動取り込み＋フラッシュ通知を行うようにした。
+- **2026-12-17 — AlphaView OVL 参照時 PSRAM 共用化・再生/OVL 完全分離・大型 2 段ドック・全画面最小 20px フォント化**:
+  - **OVL アクティブ時ギャラリー `Corrupt Image` の根本原因と修正**: OVL 参照画像（`_ref_rgb565` 424KB + `_ref_edge` 217KB）保持中にギャラリーが独立 1.39 MB 中間デコードバッファを新規確保しようとして 8 MB PSRAM 連続ブロックが枯渇していた。`LiveViewDecoder::decodeJpegToSquare466ReuseBuf()` で既存の `_dec_buf` を `_dec_mux` 排他で共用することでギャラリー表示時の追加デコードバッファをゼロ化し、さらに参照設定時も表示済み RGB565 から直接 `setReferenceRgb565()` で二重デコードを排除。
+  - **UI 改善**: 再生画面（`BROWSE`: `[Back]/[Delete]` のみ）と OVL 参照選択画面（`PICK_REF`: `[Back]/[Use]` のみ・ゴミ箱なし）を完全独立させ、両画面に左右スワイプを追加。ライブビュードックを大型 2 段配置（`54×54 px`、上段 `OSD/OVL/Gallery`、下段 `Settings/Home` 間隔 `64px`＋`Home` ローズ色）へ改め誤タップを防止。AlphaView 全 7 画面の最小フォントサイズを `20px`（`montserrat_20/22`・`orb_font_icons_22`、Edge Color は 2×2 グリッド `"Yellow"/"Red"/"Cyan"/"White"`）へ引き上げ。
+  - **Sony `0xD26A` (`LiveViewImageQuality`) 修正**: 実機仕様は **`0x01=Low` / `0x02=High` の 2 値のみ** であり、従来の 3 段階（`High=0x03`）送信でカメラ側ストリームが停止していた。UI・マッピングとも 2 段階（`Low` / `High`）へ修正し、`showView(LIVE)` 復帰時に `_last_frame_seq = 0` リセットを追加。
+- **2026-12-17 — 接続直後の白画面パニック再起動（`orb_sntp` × フォアグラウンド Wi-Fi 競合）の恒久対策**:
+  - **根本原因**: 起動/スリープ復帰直後に裏で走る `orb_sntp`（`components/orb_sys/time_sync.cpp`）が最大 12 秒の SNTP 同期待機後に無条件で `wifiStaDisconnect()`（`esp_wifi_deinit()` + `esp_netif_destroy_default_wifi()`）を実行していたため、起動直後に `AlphaView` を開いてカメラと TCP 通信を開始すると、裏から netif を破壊され LWIP パニック→白画面リセット（ランチャー復帰）が発生していた。
+  - **恒久対策 & 再発防止ルール**: `orb_sys::setForegroundWifiBusy(bool)` / `isForegroundWifiBusy()` を新設し、フォアグラウンドで独自に Wi-Fi/TCP を張るアプリ（`AlphaView` 等）は `begin()` で `true`・`destroy()` で `false` を必ず設定する。バックグラウンドサービス（`orb_sntp` 等）は `isForegroundWifiBusy()` が `true` または接続中 SSID が自分が接続した SSID と異なる場合は **絶対に `wifiStaDisconnect()` を呼ばない** こと。あわせて `av_ptp_task` スタックを `8192 B` へ拡大し、`ssdp_discovery.cpp` の `rx[768]` を PSRAM へ退避した。
+- **2026-12-17 — `LV QUALITY = HIGH` 時の画面フリーズ対策（`esp_new_jpeg` 自動ダウンスケール & 256 KB RX/MB 拡張）**:
+  - **根本原因**: Sony α9III の `0xD26A = 0x02 (HIGH)` は高解像度/大容量 JPEG（最大 `1616×1080` → 非圧縮 RGB565 `3.49 MB` > `MAX_DEC_BUF_BYTES 2 MB`、または JPEG サイズ > 従来の `128 KB` メールボックス / `160 KB` RX バッファ）を送出するため、全フレームがサイレントドロップされライブビューが直前フレームで停止していた。
+  - **恒久対策**: `LiveViewDecoder::decodeJpegIntoDecBufLocked()` にて、`out_len > 900 KB` かつ短辺 `> 480 px` の JPEG は `esp_new_jpeg` の `cfg.scale`（短辺 `472 px`・長辺 8 の倍数丸め、例: `1616×1080` → `704×472` = `649 KB`）で自動ダウンスケールデコードするようにし、`_dec_buf` の PSRAM 消費を約 `728 KB` 削減。浮いた PSRAM 予算で `PSRAM_RX_CAP` / `PSRAM_MB_CAP` を `256 KB` へ拡張（総 PSRAM 消費は従来比 `-248 KB` 純減）しつつ、各境界にレート制限付き診断ログを追加した。

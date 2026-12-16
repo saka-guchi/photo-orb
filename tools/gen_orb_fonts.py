@@ -466,6 +466,20 @@ def icon_drv_brk(c: Canvas24) -> None:
     c.line([(18.0, 4.5), (21.5, 4.5), (21.5, 19.5), (18.0, 19.5)])
 
 
+def icon_plus_minus(c: Canvas24) -> None:
+    # Crisp ± symbol for EV ±0.0 display
+    c.line([(7.0, 9.5), (17.0, 9.5)])
+    c.line([(12.0, 4.5), (12.0, 14.5)])
+    c.line([(7.0, 18.5), (17.0, 18.5)])
+
+
+def icon_camera(c: Canvas24) -> None:
+    # Sony alpha style still-camera icon (body + top finder hump + lens ring)
+    c.round_rect(2.5, 7.0, 21.5, 19.0, 2.2)
+    c.line([(7.5, 7.0), (9.0, 4.5), (15.0, 4.5), (16.5, 7.0)])
+    c.circle(12.0, 13.0, 3.4)
+
+
 ICONS: list[tuple[str, Callable[[Canvas24], None]]] = [
     ("arrow-left", icon_arrow_left),
     ("x", icon_x),
@@ -496,6 +510,8 @@ ICONS: list[tuple[str, Callable[[Canvas24], None]]] = [
     ("drv-cont", icon_drv_cont),
     ("drv-timer", icon_drv_timer),
     ("drv-brk", icon_drv_brk),
+    ("plus-minus", icon_plus_minus),
+    ("camera", icon_camera),
 ]
 
 

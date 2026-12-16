@@ -53,6 +53,9 @@ struct CameraOsdState {
 
     bool has_lv_quality;
     uint8_t lv_quality;       // 0xD26A
+
+    bool has_dro;
+    uint8_t dro;              // 0xD201: D-Range Optimizer (0x01=Off, 0x1F=Auto, 0x11..0x15=Lv1..5)
 };
 
 /**
@@ -88,5 +91,6 @@ const char *formatDriveModeShort(const CameraOsdState &s);
 DriveModeDisplay getDriveModeDisplay(const CameraOsdState &s);
 const char *formatWbShort(const CameraOsdState &s);
 const char *formatFocusAreaShort(const CameraOsdState &s);
+void formatDroShort(const CameraOsdState &s, char *out, size_t out_len);
 
 } // namespace alphaview

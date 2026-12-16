@@ -23,6 +23,7 @@
 | `0x500E` | `ExposureProgramMode` | `UINT32` | RW | `0x02` | `0x00000001` | M | 露出モード（0x0001=M, 0x0002=P, 0x0003=A, 0x0004=S, 0x8000=iA 等） |
 | `0x5010` | `ExposureBiasCompensation` | `INT16` | RW | `0x02` | `0x00000000` | +0.0 EV | 露出補正（INT16、実数EV値の1000倍、例: -1000 = -1.0EV） |
 | `0xD023` | `IsoCurrentSensitivity` | `UINT32` | R | `0x00` | `0x00000000` | 0 (未確定) | 現在の実効 ISO 感度（ISO AUTO 時のリアルタイム自動値） |
+| `0xD201` | `DRangeOptimize` | `UINT8` | RW | `0x01` | `0x0000001F` | DRO AUTO | Dレンジオプティマイザー / オートHDR（0x01=OFF, 0x1F=DRO AUTO, 0x11..0x15=DRO Lv1..5, 0x20=HDR AUTO, 0x21..0x26=HDR 1..6EV） |
 | `0xD20D` | `ShutterSpeed` | `UINT32` | RW | `0x01` | `0x0001003C` | 1/60s | シャッタースピード（UINT32: 0=BULB, 0xFFFFFFFF=非表示, 上位16bit=分子 / 下位16bit=分母） |
 | `0xD20E` | `BatteryLevel` | `UINT8` | R | `0x01` | `0x00000005` |  | バッテリー残量段階表示 |
 | `0xD213` | `FocusIndication / AFStatus` | `UINT8` | R | `0x01` | `0x00000001` |  | AF合焦状態（0x01=未合焦, 0x02/0x06=合焦, 0x03=追従/合焦中） |
@@ -32,7 +33,7 @@
 | `0xD221` | `LiveViewStatus` | `UINT8` | R | `0x01` | `0x00000001` | Enabled | ライブビュー有効状態（0x01=Enabled / 取得可能） |
 | `0xD22C` | `FocusArea` | `UINT16` | RW | `0x01` | `0x00000001` |  | フォーカスエリア（ワイド / ゾーン / 中央固定 / スポット S/M/L / トラッキング等） |
 | `0xD249` | `RemainingShots` | `UINT32` | R | `0x02` | `0x000018AD` | 6317 枚 | 残り撮影可能枚数（UINT32） |
-| `0xD26A` | `LiveViewImageQuality` | `UINT8` | RW | `0x01` | `0x00000001` |  | ライブビュー画質設定（1=Low / 2=Std / 3=High 等） |
+| `0xD26A` | `LiveViewImageQuality` | `UINT8` | RW | `0x01` | `0x00000001` |  | ライブビュー画質設定（**2値のみ**: `0x01`=Low / `0x02`=High。`0x03` 送信は不正値でストリーム停止の原因となるため禁止） |
 
 ---
 

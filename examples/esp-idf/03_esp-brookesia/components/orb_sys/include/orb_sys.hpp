@@ -112,6 +112,8 @@ void getWifiDescription(char *buf, size_t buf_size);
 bool isWifiActive(void);
 
 void setPowerSaveInhibit(bool inhibit);
+void setForegroundWifiBusy(bool busy);
+bool isForegroundWifiBusy(void);
 
 // Wi-Fi STA credentials & runtime control (coexists cleanly with PhotoApp AP mode)
 WifiStaInfo getWifiStaInfo(void);

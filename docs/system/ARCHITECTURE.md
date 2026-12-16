@@ -26,7 +26,7 @@
   - `esp_lv_adapter` 描画バッファは PSRAM 上のダブルバッファ（`buffer_height = 50`, `466 × 50 × 2 × 2 = 93,200 bytes` ≈ `91.0 KiB`）。
 - **入力・ハードウェア能力 (`esp32_s3_touch_amoled_1_75c.h` / `orb_sys`)**:
   - `BSP_CAPS_SDCARD = 0`、`BSP_CAPS_BUTTONS = 0`（タッチ操作は CST9217 I2C タッチ専用）。
-  - **BOOT ボタン（GPIO 0、内部プルアップ・Active Low）短押し**: `orb_sys` が全画面共通で 40ms デバウンス監視し、**ESP32-S3 ハードウェア Light Sleep（`esp_light_sleep_start()` + GPIO 0 低レベルウェイク）** へ移行する。スリープ突入前に Wi-Fi 完全停止・QMI8658 IMU パワーダウン（`CTRL7=0x00`）・AMOLED 純黒＋輝度 0・タッチ無効化を行い、再押下時に再起動なしで即復帰する。なお Wi-Fi 通信中（SoftAP 転送・Google フォト同期・Settings Wi-Fi 接続中）に押下された場合は、切断される旨の **Caution モーダル（`×` Cancel / `✓` Yes）** を表示して確認を取る。また通常時は ESP-IDF PM DFS（`240/80 MHz`）・オンデマンド Wi-Fi（同期/設定時のみ接続）・Motion OFF/自動スリープ時の IMU パワーダウンにより省電力化する。
+  - **BOOT ボタン（GPIO 0、内部プルアップ・Active Low）短押し**: `orb_sys` が全画面共通で 40ms デバウンス監視し、**ESP32-S3 ハードウェア Light Sleep（`esp_light_sleep_start()` + GPIO 0 低レベルウェイク）** へ移行する。スリープ突入前に Wi-Fi 完全停止・QMI8658 IMU パワーダウン（`CTRL7=0x00`）・AMOLED 純黒＋輝度 0・タッチ無効化を行い、再押下時に再起動なしで即復帰する。なお Wi-Fi 通信中（SoftAP 転送・Google フォト同期・Settings Wi-Fi 接続中）に押下された場合は、切断される旨の **Caution モーダル（`×` Cancel / `✓` Yes）** を表示して確認を取る。また通常時はオンデマンド Wi-Fi（同期/設定時のみ接続）・Motion OFF/自動スリープ時の IMU パワーダウンにより省電力化する（**USB-Serial/JTAG 自動フラッシュ維持のため、`CONFIG_PM_ENABLE` / `CONFIG_FREERTOS_USE_TICKLESS_IDLE` は無効固定とする**）。
 - **Brookesia ナビゲーションバー / ジェスチャー (`esp_brookesia_phone_manager.cpp`)**:
   - `Manager::processGestureScreenChange()` はアプリの `flags.enable_navigation_gesture == 1` のとき画面下端にインジケータバーを表示する。
   - 完全枠なし 466×466 表示のため、PhotoOrb では `App::Config` で `enable_navigation_gesture = 0`、かつ `status_bar_visual_mode = StatusBar::VisualMode::HIDE`、`navigation_bar_visual_mode = NavigationBar::VisualMode::HIDE` を指定する。
@@ -101,9 +101,16 @@ storage,  data, littlefs, 0x610000, 0x1800000,
 | Wi-Fi / LWIP 動的バッファ（転送モード時） | AP 起動時 | ~120〜200 KB | `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` を有効化 |
 | **合計（最大同時使用）** | — | **~3.8 MB / 8.0 MB** | **4 MB 以上の十分な余裕あり** |
 
-#### 内部 SRAM 保護ルール
+#### 内部 SRAM 保護ルール（`wifi out of ram` 再発防止）
 
-- `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 4096` のため、`> 4 KB` の `malloc` は自動的に PSRAM へ流れるが、明示的バッファ確保は必ず `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` を使用する。
+- `sdkconfig.defaults` は `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL = 512`、`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL = 32768`、`CONFIG_LV_USE_CLIB_MALLOC = y` を設定している。`> 512 B` の確保は PSRAM へ流れるが、**`<= 512 B` の小規模確保（`lv_obj_create()` 1 個あたり数百 B、スタイル・イベント・短いラベルテキスト等）はすべて内部 SRAM を消費する**。
+- **Wi-Fi 利用アプリの UI ライフサイクル鉄則**:
+  - `begin()` / `run()` で Wi-Fi 初期化前に全画面の LVGL ウィジェットを一括事前生成してはならない（設定画面やキーボード画面を常駐させると機能追加のたびに内部 SRAM が枯渇し `wifi out of ram` が再発する）。
+  - 常駐させるのは最小限の主要ビュー（例: `AlphaView` なら `VIEW_CONNECT` と `VIEW_LIVE`）のみとし、サブビュー（`SETTINGS`, `GALLERY`, `WIFI_LIST`, `WIFI_PASS`, `IP_INPUT` 等）は **遷移時に遅延生成（Lazy Build）し、離脱時に `lv_obj_delete_async()` で即破棄＋メンバポインタを `nullptr` クリア** すること（クリックイベントコールバック内での同期 `lv_obj_delete()` は use-after-free となるため必ず `lv_obj_delete_async()` を使用）。
+  - 明示的な大容量バッファ確保は必ず `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` を使用し、Flash/NVS に触れないタスクスタックは `xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)` へ逃がすこと。
+- **バックグラウンド SNTP (`orb_sntp`) とフォアグラウンド Wi-Fi アプリの排他制御**:
+  - `orb_sys` の起動時/復帰時 SNTP 同期タスク（`time_sync.cpp`）は同期完了後に `wifiStaDisconnect()`（`esp_wifi_deinit()` + `esp_netif_destroy_default_wifi()`）を呼ぶ。フォアグラウンドアプリが Wi-Fi を使用している最中に実行されると、アクティブな TCP ソケット配下の netif が破棄されてパニック再起動（白画面→ランチャー復帰）を引き起こす。
+  - Wi-Fi を使用するフォアグラウンドアプリ（`AlphaView` 等）は起動時に `orb_sys::setForegroundWifiBusy(true)`、終了時に `false` を必ず設定し、`orb_sntp` 側は `isForegroundWifiBusy()` または SSID 切替を検知した場合に Wi-Fi 接続/切断をスキップする。
 - `orb_sys` コンポーネントに **QMI8658 6 軸 IMU 共通サービス (`qmi8658_imu.cpp`)** を配置し、AXP2101 監視と共有 I2C バス（`bsp_i2c_get_handle()`, QMI8658 アドレス `0x6B`）を共通 Mutex で排他保護しながら 50Hz で加速度・角速度を取得する。相補フィルタ（`α = 0.96`）、姿勢判定（平置き `|az| > 0.85g` vs 垂直/吊り下げ `hypot(ax, ay) > 0.70g`）、伏せ置き即スリープ（`az < -0.85g` 300ms 継続）、ダブルノック検知（120〜400ms）、手首ひねり検知（`|gz| > 180°/s` 往復）を集約し、Photo アプリ等へスレッドセーフに提供する。
 
 ---

@@ -38,6 +38,8 @@ LV_FONT_DECLARE(orb_font_jp_16);
 #define ORB_ICON_DRV_CONT    "\xEE\xA4\x9A"
 #define ORB_ICON_DRV_TIMER   "\xEE\xA4\x9B"
 #define ORB_ICON_DRV_BRK     "\xEE\xA4\x9C"
+#define ORB_ICON_PLUS_MINUS  "\xEE\xA4\x9D"
+#define ORB_ICON_CAMERA      "\xEE\xA4\x9E"
 
 #define ORB_BULLET           "\xE2\x80\xA2"
 

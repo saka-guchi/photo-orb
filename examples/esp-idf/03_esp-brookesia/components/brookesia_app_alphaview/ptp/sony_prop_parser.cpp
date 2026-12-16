@@ -175,6 +175,10 @@ void applyProp(uint16_t code, uint16_t dt, const uint8_t *cur_ptr, CameraOsdStat
         s.has_lv_quality = true;
         s.lv_quality = static_cast<uint8_t>(val & 0xFF);
         break;
+    case 0xD201: // D-Range Optimizer (DRO)
+        s.has_dro = true;
+        s.dro = static_cast<uint8_t>(val & 0xFF);
+        break;
     default:
         break;
     }
@@ -495,6 +499,33 @@ const char *formatFocusAreaShort(const CameraOsdState &s)
     case 0x0203:
     case 0x0204: return "TRK";
     default: return "MULTI";
+    }
+}
+
+void formatDroShort(const CameraOsdState &s, char *out, size_t out_len)
+{
+    if (!out || out_len == 0) return;
+    if (!s.has_dro) {
+        std::snprintf(out, out_len, "DRO --");
+        return;
+    }
+    switch (s.dro) {
+    case 0x00:
+    case 0x01: std::snprintf(out, out_len, "DRO OFF"); break;
+    case 0x1F: std::snprintf(out, out_len, "DRO AUTO"); break;
+    case 0x11: std::snprintf(out, out_len, "DRO Lv1"); break;
+    case 0x12: std::snprintf(out, out_len, "DRO Lv2"); break;
+    case 0x13: std::snprintf(out, out_len, "DRO Lv3"); break;
+    case 0x14: std::snprintf(out, out_len, "DRO Lv4"); break;
+    case 0x15: std::snprintf(out, out_len, "DRO Lv5"); break;
+    case 0x20: std::snprintf(out, out_len, "HDR AUTO"); break;
+    case 0x21: std::snprintf(out, out_len, "HDR 1EV"); break;
+    case 0x22: std::snprintf(out, out_len, "HDR 2EV"); break;
+    case 0x23: std::snprintf(out, out_len, "HDR 3EV"); break;
+    case 0x24: std::snprintf(out, out_len, "HDR 4EV"); break;
+    case 0x25: std::snprintf(out, out_len, "HDR 5EV"); break;
+    case 0x26: std::snprintf(out, out_len, "HDR 6EV"); break;
+    default:   std::snprintf(out, out_len, "DRO 0x%02X", static_cast<unsigned>(s.dro)); break;
     }
 }
 

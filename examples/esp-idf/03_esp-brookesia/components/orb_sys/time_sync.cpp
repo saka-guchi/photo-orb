@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <sys/time.h>
 #include "esp_log.h"
@@ -22,6 +23,7 @@ constexpr const char *NVS_KEY_WALL_TS = "wall_ts";
 constexpr int64_t MIN_VALID_EPOCH = 1700000000LL; // 2023-11-14
 
 std::atomic<bool> s_sync_running{false};
+std::atomic<bool> s_fg_wifi_busy{false};
 
 struct SyncTaskArg {
     bool disconnect_after;
@@ -39,7 +41,14 @@ void sntpSyncWorkerTask(void *arg)
     // Small settle delay on boot / wake so UI and Wi-Fi state stabilize first
     vTaskDelay(pdMS_TO_TICKS(1500));
 
-    // Never disturb an active SoftAP or other non-STA Wi-Fi transfer session
+    // Never disturb a foreground app that owns Wi-Fi/TCP (e.g. AlphaView) or SoftAP
+    if (s_fg_wifi_busy.load()) {
+        ESP_LOGI(TAG, "Skip background SNTP: foreground app owns Wi-Fi");
+        s_sync_running.store(false);
+        vTaskDelete(nullptr);
+        return;
+    }
+
     WifiStaInfo sta_info = getWifiStaInfo();
     if (!sta_info.has_saved) {
         ESP_LOGI(TAG, "Skip background SNTP: no saved Wi-Fi profile");
@@ -55,6 +64,7 @@ void sntpSyncWorkerTask(void *arg)
     }
 
     bool self_connected = false;
+    char sntp_ssid[33] = {};
     if (!sta_info.connected) {
         ESP_LOGI(TAG, "Connecting saved Wi-Fi STA for background SNTP sync...");
         if (!wifiStaConnectSaved(10000, nullptr, 0)) {
@@ -64,6 +74,15 @@ void sntpSyncWorkerTask(void *arg)
             return;
         }
         self_connected = true;
+        WifiStaInfo after = getWifiStaInfo();
+        std::snprintf(sntp_ssid, sizeof(sntp_ssid), "%s", after.connected_ssid);
+    }
+
+    if (s_fg_wifi_busy.load()) {
+        ESP_LOGI(TAG, "Abort background SNTP before sync: foreground app took Wi-Fi");
+        s_sync_running.store(false);
+        vTaskDelete(nullptr);
+        return;
     }
 
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.nict.jp");
@@ -84,8 +103,16 @@ void sntpSyncWorkerTask(void *arg)
         ESP_LOGW(TAG, "esp_netif_sntp_init failed");
     }
 
+    // CRITICAL: Never tear down Wi-Fi/netif if a foreground app (AlphaView etc.) started
+    // using Wi-Fi or switched SSID while SNTP was waiting (prevents LWIP panic reboot!).
     if (disconnect_after && self_connected) {
-        wifiStaDisconnect();
+        WifiStaInfo cur = getWifiStaInfo();
+        if (!s_fg_wifi_busy.load() && cur.connected &&
+            sntp_ssid[0] != '\0' && std::strcmp(cur.connected_ssid, sntp_ssid) == 0) {
+            wifiStaDisconnect();
+        } else {
+            ESP_LOGI(TAG, "Skip SNTP post-disconnect: Wi-Fi now owned by foreground app");
+        }
     }
 
     s_sync_running.store(false);
@@ -154,6 +181,16 @@ void recalibrateRtcBeforeSleep(void)
         ESP_LOGI(TAG, "Recalibrated RTC INT_RC slow clock before sleep: cal=%u", static_cast<unsigned>(cal));
     }
 #endif
+}
+
+void setForegroundWifiBusy(bool busy)
+{
+    s_fg_wifi_busy.store(busy);
+}
+
+bool isForegroundWifiBusy(void)
+{
+    return s_fg_wifi_busy.load();
 }
 
 void triggerBackgroundTimeSync(bool disconnect_after)

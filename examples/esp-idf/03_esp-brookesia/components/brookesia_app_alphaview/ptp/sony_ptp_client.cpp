@@ -225,17 +225,16 @@ bool SonyPtpClient::fetchPostViewImage(uint8_t *rx_buf, size_t rx_cap, size_t *o
                                        const std::atomic<bool> *cancel_flag)
 {
     if (!isConnected()) return false;
-    const uint32_t handles[2] = {HANDLE_POSTVIEW_1, HANDLE_POSTVIEW_2};
-    for (uint32_t h : handles) {
-        uint32_t p[1] = {h};
-        size_t len = 0;
-        uint16_t resp = 0;
-        if (_transport.transaction(OP_GET_OBJECT, p, 1, nullptr, 0,
-                                   rx_buf, rx_cap, &len, &resp, cancel_flag) &&
-            resp == PTP_RESP_OK && len > 16) {
-            if (out_len) *out_len = len;
-            return true;
-        }
+    // Request only the resized post-view object (0xFFFFC003), never the multi-MB
+    // full-resolution object (0xFFFFC001) which would truncate at 256 KB and stall TCP.
+    uint32_t p[1] = {HANDLE_POSTVIEW_2};
+    size_t len = 0;
+    uint16_t resp = 0;
+    if (_transport.transaction(OP_GET_OBJECT, p, 1, nullptr, 0,
+                               rx_buf, rx_cap, &len, &resp, cancel_flag) &&
+        resp == PTP_RESP_OK && len > 16 && len < rx_cap) {
+        if (out_len) *out_len = len;
+        return true;
     }
     return false;
 }
@@ -245,9 +244,11 @@ bool SonyPtpClient::setLiveViewQuality(uint8_t quality_val, const std::atomic<bo
     if (!isConnected()) return false;
     uint32_t p[1] = {PROP_LV_QUALITY};
     uint16_t resp = 0;
-    return _transport.transaction(OP_SDIO_SET_EXT_PROP_VAL, p, 1, &quality_val, 1,
-                                  nullptr, 0, nullptr, &resp, cancel_flag) &&
-           resp == PTP_RESP_OK;
+    const bool tx_ok = _transport.transaction(OP_SDIO_SET_EXT_PROP_VAL, p, 1, &quality_val, 1,
+                                              nullptr, 0, nullptr, &resp, cancel_flag);
+    ESP_LOGI(TAG, "setLiveViewQuality(0x%02X) -> tx_ok=%d resp=0x%04X",
+             static_cast<unsigned>(quality_val), tx_ok ? 1 : 0, static_cast<unsigned>(resp));
+    return tx_ok && resp == PTP_RESP_OK;
 }
 
 } // namespace alphaview

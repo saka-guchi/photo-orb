@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lwip/inet.h"
@@ -84,7 +85,12 @@ bool discoverSonyCameraIp(char *out_ip, size_t out_ip_len, uint32_t timeout_ms,
 
     const int64_t t_start = esp_timer_get_time();
     bool second_sent = false;
-    char rx[768] = {};
+    constexpr size_t RX_CAP = 768;
+    char *rx = static_cast<char *>(heap_caps_malloc(RX_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!rx) {
+        lwip_close(sock);
+        return false;
+    }
 
     while (true) {
         if (cancel_flag && cancel_flag->load()) {
@@ -102,7 +108,7 @@ bool discoverSonyCameraIp(char *out_ip, size_t out_ip_len, uint32_t timeout_ms,
 
         struct sockaddr_in from = {};
         socklen_t from_len = sizeof(from);
-        int n = lwip_recvfrom(sock, rx, sizeof(rx) - 1, 0,
+        int n = lwip_recvfrom(sock, rx, RX_CAP - 1, 0,
                               reinterpret_cast<struct sockaddr *>(&from), &from_len);
         if (n > 0) {
             rx[n] = '\0';
@@ -113,12 +119,14 @@ bool discoverSonyCameraIp(char *out_ip, size_t out_ip_len, uint32_t timeout_ms,
                     inet_ntoa_r(from.sin_addr, out_ip, out_ip_len);
                 }
                 ESP_LOGI(TAG, "Discovered Sony camera at %s", out_ip);
+                heap_caps_free(rx);
                 lwip_close(sock);
                 return true;
             }
         }
     }
 
+    heap_caps_free(rx);
     lwip_close(sock);
     return false;
 }
